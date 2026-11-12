@@ -144,13 +144,16 @@ as_pihole() {
 }
 
 # Run a command that reads the given file, as the pihole user if the file is in
-# one of the directories that user controls.
+# one of the directories that user controls, or is one of the logs whose path
+# comes from pihole.toml. That user and a web admin can set those paths to any
+# file (GHSA-x2mh-9q5v-9x64), and pihole-FTL writes the logs as that user anyway.
 # Usage: read_pihole_file <file> <command> [args...]
 read_pihole_file() {
     local file="${1}"
     shift
     case "${file}" in
         "${PIHOLE_DIRECTORY}"/*|"${LOG_DIRECTORY}"/*) as_pihole "$@" ;;
+        "${PIHOLE_FTL_LOG}"|"${PIHOLE_WEBSERVER_LOG}") as_pihole "$@" ;;
         *) "$@" ;;
     esac
 }

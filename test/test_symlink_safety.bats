@@ -530,3 +530,14 @@ EOF
     assert_output --partial 'app_pwhash = ""'
     assert_output --partial "app_sudo = false"
 }
+
+@test "piholeDebug.sh reads a configured log path outside /var/log/pihole as the pihole user" {
+    # files.log.ftl and files.log.webserver come from pihole.toml, which the
+    # pihole user and a web admin control. Pointing one at a root-only file in a
+    # directory the script lists must not make root copy it (GHSA-x2mh-9q5v-9x64)
+    setup_debug_dirs
+    for log in PIHOLE_FTL_LOG PIHOLE_WEBSERVER_LOG; do
+        debug_fn "${log}='${BATS_TEST_TMPDIR}/secret'; REQUIRED_FILES=(\"\${${log}}\"); list_files_in_dir '${BATS_TEST_TMPDIR}'"
+        refute_output --partial "CANARY-SECRET"
+    done
+}
