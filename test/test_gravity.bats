@@ -363,3 +363,27 @@ teardown() {
     assert_line --partial "${INFO} Number of gravity domains: 1 (1 unique domains)"
     assert_line --partial "${TICK} Done."
 }
+
+@test "Moving the lists cache uses a custom gravity path literally, not as a sed script" {
+    # files.gravity can be set by a web admin. The cache directory derived from
+    # it must not be able to end the substitution and run a sed command such as
+    # GNU sed's "e" (GHSA-vr2p-4hp8-g79m)
+    local base="${BATS_TEST_TMPDIR}"
+    local newDir="${base}/x|g;e touch ${base}/pwned;s|y/listsCache"
+    mkdir -p "${base}/etc/listsCache"
+    printf 'abc  %s\n' "${base}/etc/listsCache/list.1.example.com.domains" > "${base}/etc/listsCache/list.1.example.com.domains.sha1"
+
+    sed -n -e '/^replace_in_sha1_files() {$/,/^}$/p' -e '/^migrate_to_listsCache_dir() {$/,/^}$/p' /opt/pihole/gravity.sh > "${BATS_TEST_TMPDIR}/migrate.sh"
+    run bash -c "
+        source /opt/pihole/COL_TABLE
+        source '${BATS_TEST_TMPDIR}/migrate.sh'
+        piholeDir='${base}/etc'
+        listsCacheDir='${newDir}'
+        migrate_to_listsCache_dir
+    "
+    assert_success
+
+    assert_not_exists "${base}/pwned"
+    run cat "${newDir}/list.1.example.com.domains.sha1"
+    assert_output "abc  ${newDir}/list.1.example.com.domains"
+}

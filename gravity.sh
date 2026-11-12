@@ -1107,6 +1107,19 @@ timeit(){
   return ${ret}
 }
 
+# Replace a path with another in the .sha1 files of the lists cache directory.
+# The paths are derived from files.gravity, which a web admin can set, so they
+# are replaced as plain text: in a sed script, a "|" in them would end the
+# substitution and could append any sed command (GHSA-vr2p-4hp8-g79m)
+replace_in_sha1_files() {
+  local old="${1}" new="${2}" file content
+  for file in "${listsCacheDir}"/*.sha1; do
+    [[ -f "${file}" ]] || continue
+    content="$(<"${file}")"
+    printf '%s\n' "${content//"${old}"/"${new}"}" >"${file}"
+  done
+}
+
 migrate_to_listsCache_dir() {
   # If the ${listsCacheDir} directory already exists, this has been done before
   if [[ -d "${listsCacheDir}" ]]; then
@@ -1124,7 +1137,7 @@ migrate_to_listsCache_dir() {
   if mv "${piholeDir}"/list.* "${listsCacheDir}/" 2>/dev/null; then
     migrated=true
     # Update the list's paths in the corresponding .sha1 files to the new location
-    sed -i "s|${piholeDir}/|${listsCacheDir}/|g" "${listsCacheDir}"/*.sha1 2>/dev/null
+    replace_in_sha1_files "${piholeDir}/" "${listsCacheDir}/"
   fi
 
   # The cache directory used to live in ${piholeDir}, but follows gravity.db now.
@@ -1134,7 +1147,7 @@ migrate_to_listsCache_dir() {
     if mv "${oldListsCacheDir}"/* "${listsCacheDir}/" 2>/dev/null; then
       migrated=true
       # The paths in the .sha1 files still point into the old cache directory
-      sed -i "s|${oldListsCacheDir}/|${listsCacheDir}/|g" "${listsCacheDir}"/*.sha1 2>/dev/null
+      replace_in_sha1_files "${oldListsCacheDir}/" "${listsCacheDir}/"
     fi
     # Remove the old directory, this only succeeds if it is empty
     rmdir "${oldListsCacheDir}" 2>/dev/null
