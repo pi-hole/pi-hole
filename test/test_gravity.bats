@@ -72,6 +72,27 @@ teardown() {
     assert_line --partial "${TICK} Done."
 }
 
+@test "Recovery ignores the domains a deleted list leaves in gravity and antigravity" {
+    # FTL keeps them until the next gravity run rebuilds both tables
+    run bash -c "
+        pihole -g > /dev/null &&
+        pihole-FTL sqlite3 -ni /etc/pihole/gravity.db \"PRAGMA foreign_keys = OFF; INSERT INTO gravity (domain, adlist_id) VALUES ('orphan.example', 999); INSERT INTO antigravity (domain, adlist_id) VALUES ('orphan.example', 999);\" &&
+        pihole -g -r recover
+    "
+    assert_success
+    assert_line --partial "${TICK} Checking foreign keys of existing gravity database (this can take a while) - no errors found"
+}
+
+@test "Recovery still reports foreign key violations in other tables" {
+    run bash -c "
+        pihole -g > /dev/null &&
+        pihole-FTL sqlite3 -ni /etc/pihole/gravity.db \"PRAGMA foreign_keys = OFF; INSERT INTO domainlist_by_group (domainlist_id, group_id) VALUES (999, 0);\" &&
+        pihole -g -r recover
+    "
+    assert_line --partial "${CROSS} Checking foreign keys of existing gravity database (this can take a while) - errors found:"
+    assert_line --partial "  - domainlist_by_group|"
+}
+
 @test "Default adlist is successfully added to gravity database" {
     run bash -c '
         /opt/pihole/gravity.sh --newdb
@@ -391,4 +412,101 @@ teardown() {
     # The comment is taken over, number and status are what this run found
     run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT comment, number, status FROM adlist;"
     assert_output "changed during gravity|0|4"
+}
+
+@test "Gravity does not start while another gravity run holds the lock" {
+    # Hold the lock on another file descriptor, like a concurrent gravity run would
+    run bash -c "
+        touch /etc/pihole/gravity.lock
+        chown pihole:pihole /etc/pihole/gravity.lock
+        (
+            flock -n 9 || exit 99
+            pihole -g
+        ) 9>>/etc/pihole/gravity.lock
+    "
+    assert_failure 1
+    assert_line --partial "${CROSS} Another gravity run is in progress, not starting a second one"
+    refute_line --partial "Neutrino emissions detected"
+    assert_file_not_exists /etc/pihole/gravity.db
+
+    # The lock is released once the other run is gone
+    run bash -c "
+        pihole -g
+    "
+    assert_success
+    assert_line --partial "${TICK} Done."
+}
+
+@test "Gravity restores the database from a backup if copying the old data fails" {
+    # Create a client with a custom group, keep it in backup no. 1, then break the current database
+    run bash -c "
+        rm -rf /etc/pihole/gravity_backups
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO [group] (name) VALUES ('restore test'); INSERT INTO client (ip) VALUES ('10.1.2.3'); INSERT INTO client_by_group (client_id, group_id) SELECT c.id, g.id FROM client c, [group] g WHERE c.ip = '10.1.2.3' AND g.name = 'restore test';\"
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db 'DROP TABLE client_by_group;'
+        pihole -g
+    "
+    assert_success
+    assert_line --partial "${CROSS} Unable to copy data from /etc/pihole/gravity.db to /etc/pihole/gravity.db_temp"
+    assert_line --partial "${INFO} Attempting to restore previous database from backup no. 1"
+    assert_line --partial "${TICK} Successfully restored from backup (/etc/pihole/gravity_backups/gravity.db.1 at"
+    assert_line --partial "${TICK} Done."
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT g.name FROM client_by_group cg JOIN client c ON c.id = cg.client_id JOIN [group] g ON g.id = cg.group_id WHERE c.ip = '10.1.2.3' AND g.id > 0;"
+    assert_output "restore test"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT value FROM info WHERE property = 'gravity_restored';"
+    refute_output "failed"
+    assert_output --regexp "^[0-9]{4}-[0-9]{2}-[0-9]{2} "
+}
+
+@test "Gravity tries the next backup if restoring a backup fails" {
+    # Keep the client in backups no. 1 and no. 2, then break the current database and backup no. 1
+    run bash -c "
+        rm -rf /etc/pihole/gravity_backups
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO [group] (name) VALUES ('restore test'); INSERT INTO client (ip) VALUES ('10.1.2.3'); INSERT INTO client_by_group (client_id, group_id) SELECT c.id, g.id FROM client c, [group] g WHERE c.ip = '10.1.2.3' AND g.name = 'restore test';\"
+        pihole -g >/dev/null
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db 'DROP TABLE client_by_group;'
+        pihole-FTL sqlite3 /etc/pihole/gravity_backups/gravity.db.1 'DROP TABLE client_by_group;'
+        pihole -g
+    "
+    assert_success
+    assert_line --partial "${CROSS} Unable to copy data from /etc/pihole/gravity.db to /etc/pihole/gravity.db_temp"
+    assert_line --partial "${INFO} Attempting to restore previous database from backup no. 1"
+    assert_line --partial "${CROSS} Unable to copy data from backup no. 1 to /etc/pihole/gravity.db_temp"
+    assert_line --partial "${INFO} Attempting to restore previous database from backup no. 2"
+    assert_line --partial "${TICK} Successfully restored from backup (/etc/pihole/gravity_backups/gravity.db.2 at"
+    assert_line --partial "${TICK} Done."
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT g.name FROM client_by_group cg JOIN client c ON c.id = cg.client_id JOIN [group] g ON g.id = cg.group_id WHERE c.ip = '10.1.2.3' AND g.id > 0;"
+    assert_output "restore test"
+}
+
+@test "Gravity reports a failed upstream lookup for a blocked list domain" {
+    # A fake dig reports the list's domain as blocked (0.0.0.0) and fails the
+    # lookup through the upstream server the way the real dig does: error text
+    # on stdout and exit code 9
+    run bash -c "
+        mkdir -p /tmp/fakedig
+        printf '%s\n' '#!/bin/bash' \
+            'if [[ \"\$1\" == @* ]]; then echo \";; no servers could be reached\"; exit 9; fi' \
+            'echo 0.0.0.0' > /tmp/fakedig/dig
+        chmod 755 /tmp/fakedig /tmp/fakedig/dig
+        source /opt/pihole/utils.sh
+        setFTLConfigValue 'dns.upstreams' '[\"192.0.2.1\"]' > /dev/null
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'https://blocked.example.com/list.txt'
+        PATH=\"/tmp/fakedig:\${PATH}\" pihole -g
+    "
+    rm -rf /tmp/fakedig
+    assert_success
+    assert_line --partial "${CROSS} Status: blocked.example.com is blocked by one of your lists. Using DNS server 192.0.2.1 instead"
+    assert_line --partial "${CROSS} Status: Unable to resolve blocked.example.com using DNS server 192.0.2.1"
+    refute_line --partial "Retrieval failed"
+    refute_line --partial "curl:"
+    assert_line --partial "${CROSS} List download failed: no cached list available"
+    assert_line --partial "${TICK} Done."
 }

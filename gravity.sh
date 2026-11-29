@@ -361,19 +361,29 @@ try_restore_backup () {
   # Check if a backup exists
   if [ -f "${filename}" ]; then
     echo -e "  ${INFO} Attempting to restore previous database from backup no. ${num}"
-    cp "${filename}" "${gravityDBfile}"
 
     # If the backup was successfully copied, prepare a new gravity database from
     # it
-    if [ -f "${gravityDBfile}" ]; then
+    if cp "${filename}" "${gravityDBfile}"; then
+      # The failed copy attempt may have left the temporary database empty,
+      # partially filled or missing, so start again from the schema
+      rm -f "${gravityTEMPfile}" >/dev/null 2>&1
+      output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <"${gravityDBschema}"; } 2>&1)
+      status="$?"
+      if [[ "${status}" -ne 0 ]]; then
+        echo -e "  ${CROSS} Unable to create new database ${gravityTEMPfile}"
+        echo -e "  ${CROSS} ${output}\\n"
+        return 1
+      fi
+
       output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <<<"${copyGravity}"; } 2>&1)
       status="$?"
 
-      # Error checking
+      # Error checking: try the next backup instead of giving up
       if [[ "${status}" -ne 0 ]]; then
-        echo -e "\\n  ${CROSS} Unable to copy data from ${gravityDBfile} to ${gravityTEMPfile}\\n"
+        echo -e "  ${CROSS} Unable to copy data from backup no. ${num} to ${gravityTEMPfile}"
         echo -e "  ${CROSS} ${output}\\n"
-        gravity_Cleanup "error"
+        return 1
       fi
 
       # Get the timestamp of the backup file in a human-readable format
@@ -388,6 +398,7 @@ try_restore_backup () {
       return 0
     else
       echo -e "  ${CROSS} Unable to restore backup no. ${num}"
+      return 1
     fi
   fi
 
@@ -598,7 +609,9 @@ compareLists() {
 gravity_DownloadBlocklistFromUrl() {
   local url="${1}" adlistID="${2}" saveLocation="${3}" compression="${4}" gravity_type="${5}" domain="${6}"
   local listCurlBuffer str curlVersion curlOutput httpCode curlErrorMsg="" curlExitCode="" curlOutputFormat=""
-  local success="" ip customUpstreamResolver="" file_path ip_addr port blocked=false download=true
+  local success="" ip dig_output file_path ip_addr port blocked=false download=true
+  # customUpstreamResolver is an array so the --resolve option is passed to curl as exactly two arguments
+  local customUpstreamResolver=()
   # modifiedOptions is an array to store all the options used to check if the adlist has been changed upstream
   local modifiedOptions=()
 
@@ -694,15 +707,26 @@ gravity_DownloadBlocklistFromUrl() {
       else
         printf -v port "%s" "${upstream#*#}"
       fi
-      ip=$(dig "@${ip_addr}" -p "${port}" +short "${domain}" | tail -1)
-      if [[ "${url}" == "https://"* ]]; then
-        port=443
-      else
-        port=80
-      fi
       echo -e "${OVER}  ${CROSS} ${str} ${domain} is blocked by one of your lists. Using DNS server ${upstream} instead"
-      echo -ne "  ${INFO} ${str} Pending..."
-      customUpstreamResolver="--resolve ${domain}:${port}:${ip}"
+      # Do not pipe dig into another command: its exit status would be lost, and
+      # with +short dig prints errors such as ";; no servers could be reached" to stdout
+      ip=""
+      if dig_output=$(dig "@${ip_addr}" -p "${port}" +short "${domain}"); then
+        # The last line holds the address, earlier lines may be CNAMEs
+        ip="${dig_output##*$'\n'}"
+      fi
+      if [[ ! "${ip}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+        echo -e "  ${CROSS} ${str} Unable to resolve ${domain} using DNS server ${upstream}"
+        download=false
+      else
+        if [[ "${url}" == "https://"* ]]; then
+          port=443
+        else
+          port=80
+        fi
+        echo -ne "  ${INFO} ${str} Pending..."
+        customUpstreamResolver=(--resolve "${domain}:${port}:${ip}")
+      fi
     fi
   fi
 
@@ -776,7 +800,7 @@ gravity_DownloadBlocklistFromUrl() {
         cat -- "${file_path}" >"${listCurlBuffer}"
       fi
     else
-      curlOutput=$(curl --connect-timeout ${curl_connect_timeout} -s --fail -L ${compression:+${compression}} ${customUpstreamResolver:+${customUpstreamResolver}} "${modifiedOptions[@]}" -w "${curlOutputFormat}" "${url}" -o "${listCurlBuffer}")
+      curlOutput=$(curl --connect-timeout ${curl_connect_timeout} -s --fail -L ${compression:+${compression}} "${customUpstreamResolver[@]}" "${modifiedOptions[@]}" -w "${curlOutputFormat}" "${url}" -o "${listCurlBuffer}")
       curlExitCode="$?"
     fi
 
@@ -958,7 +982,8 @@ database_recovery() {
     str="Checking foreign keys of existing gravity database (this can take a while)"
     echo -ne "  ${INFO} ${str}..."
     unset result
-    result="$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "PRAGMA foreign_key_check" 2>&1)"
+    # Domains of a deleted list stay in gravity and antigravity until the next run
+    result="$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "SELECT * FROM pragma_foreign_key_check WHERE \"table\" NOT IN ('gravity','antigravity')" 2>&1)"
     if [[ -z ${result} ]]; then
       echo -e "${OVER}  ${TICK} ${str} - no errors found"
       if [[ "${option}" != "force" ]]; then
@@ -1143,6 +1168,31 @@ Available options:
     ;;
   esac
 }
+
+# Make sure only one gravity run works on the database at a time. Concurrent runs
+# (e.g. the weekly cron job and a custom cron job or a manual "pihole -g") share
+# the same temporary database file and swap gravity.db under each other, which
+# can leave the new database without group assignments.
+# A second run exits right away instead of waiting, like the API does for
+# concurrent gravity runs. The lock is released automatically when this script exits.
+gravity_lock() {
+  local lockfile="${gravityDIR}/gravity.lock"
+
+  if ! exec {gravity_lock_fd}>>"${lockfile}"; then
+    echo -e "  ${CROSS} Unable to open lock file ${lockfile}"
+    exit 1
+  fi
+
+  if ! flock -n "${gravity_lock_fd}"; then
+    echo -e "  ${CROSS} Another gravity run is in progress, not starting a second one"
+    exit 1
+  fi
+}
+
+case "${1:-}" in
+  "-h" | "--help") ;;
+  *) gravity_lock ;;
+esac
 
 for var in "$@"; do
   case "${var}" in
