@@ -30,9 +30,6 @@ addOrEditKeyValPair() {
   local key="${2}"
   local value="${3}"
 
-  # touch file to prevent grep error if file does not exist yet
-  touch "${file}"
-
   if grep -q "^${key}=" "${file}"; then
     # Key already exists in file, modify the value
     sed -i "/^${key}=/c\\${key}=${value}" "${file}"
@@ -43,21 +40,71 @@ addOrEditKeyValPair() {
 }
 
 #######################
-# returns FTL's PID based on the content of the pihole-FTL.pid file
+# Safely loads key=value pairs from the Pi-hole versions cache file.
+# Unlike `source`, this function never executes file content as shell code.
+# Only known keys are assigned, and values are validated against a strict
+# character allowlist to prevent shell injection.
 #
-# Takes one argument: path to pihole-FTL.pid
-# Example getFTLPID "/run/pihole-FTL.pid"
+# Takes one argument: path to the versions file
+# Returns 0 in all cases (compatible with set -e)
+# Example loadVersionFile "/etc/pihole/versions"
+#######################
+loadVersionFile() {
+  local file="${1}"
+  local line key value
+
+  [ -f "${file}" ] || return 0
+
+  while IFS= read -r line || [ -n "${line}" ]; do
+    # Skip blank lines and comments
+    case "${line}" in
+      ''|\#*) continue ;;
+    esac
+
+    # Require KEY=VALUE format (key must be non-empty)
+    key="${line%%=*}"
+    value="${line#*=}"
+    [ -z "${key}" ] && continue
+    [ "${key}" = "${line}" ] && continue  # no '=' found
+
+    # Allowlist: only assign known version-file keys
+    case "${key}" in
+      CORE_VERSION|CORE_BRANCH|CORE_HASH|\
+      GITHUB_CORE_VERSION|GITHUB_CORE_HASH|\
+      WEB_VERSION|WEB_BRANCH|WEB_HASH|\
+      GITHUB_WEB_VERSION|GITHUB_WEB_HASH|\
+      FTL_VERSION|FTL_BRANCH|FTL_HASH|\
+      GITHUB_FTL_VERSION|GITHUB_FTL_HASH|\
+      DOCKER_VERSION|GITHUB_DOCKER_VERSION) ;;
+      *) continue ;;
+    esac
+
+    # Validate value: allow only characters safe in version strings and branch names.
+    # Permits: letters, digits, dot, hyphen, underscore, slash, plus sign, and empty string.
+    case "${value}" in
+      *[!a-zA-Z0-9._/+\-]*) continue ;;
+    esac
+
+    # Safe to assign: key is from the allowlist, value contains no shell metacharacters
+    eval "${key}=\${value}"
+  done < "${file}"
+}
+
+#######################
+# returns FTL's PID based on the content of the pihole-FTL.pid file
 #######################
 getFTLPID() {
-    local FTL_PID_FILE="${1}"
+    local FTL_PID_FILE="/run/pihole-FTL.pid"  # hardcoded — see GHSA-6w8x-p785-6pm4
     local FTL_PID
 
     if [ -s "${FTL_PID_FILE}" ]; then
         # -s: FILE exists and has a size greater than zero
         FTL_PID="$(cat "${FTL_PID_FILE}")"
-        # Exploit prevention: unset the variable if there is malicious content
-        # Verify that the value read from the file is numeric
-        expr "${FTL_PID}" : "[^[:digit:]]" > /dev/null && unset FTL_PID
+        # The pihole user owns this file, so only accept a plain number naming a running pihole-FTL
+        case "${FTL_PID}" in
+            ''|*[!0-9]*) unset FTL_PID ;;
+            *) [ "$(cat "/proc/${FTL_PID}/comm" 2>/dev/null)" = "pihole-FTL" ] || unset FTL_PID ;;
+        esac
     fi
 
     # If FTL is not running, or the PID file contains malicious stuff, substitute

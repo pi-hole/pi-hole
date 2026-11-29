@@ -40,6 +40,17 @@ warning1() {
     esac
 }
 
+# /etc/pihole is owned by the pihole user, who can replace ftlbranch with a
+# symlink. Write it as that user, so such a symlink cannot redirect the write
+# of this root-run script (GHSA-5w4v-f65m-323f). Remove whatever is at the path
+# first: it may be a symlink, or a root-owned file left by an older version.
+# setpriv keeps the working directory, which the pihole user may not be able to
+# read, so run from / instead.
+set_ftl_branch() {
+    # shellcheck disable=SC2016 # $1 and $2 are expanded by the inner shell
+    (cd / && setpriv --reuid=pihole --regid=pihole --init-groups -- sh -c 'umask 0022 && rm -f -- "$1" && printf "%s\n" "$2" > "$1"' sh "${FTL_BRANCH_FILE}" "${1}")
+}
+
 checkout() {
     local corebranches
     local webbranches
@@ -89,8 +100,7 @@ checkout() {
 
         local path
         path="development/${binary}"
-        echo "development" > "${FTL_BRANCH_FILE}"
-        chmod 644 "${FTL_BRANCH_FILE}"
+        set_ftl_branch "development"
     elif [[ "${1}" == "master" ]] ; then
         # Shortcut to check out master branches
         echo -e "  ${INFO} Shortcut \"${COL_YELLOW}master${COL_NC}\" detected - checking out master branches..."
@@ -101,8 +111,7 @@ checkout() {
         #echo -e "  ${TICK} Web Interface"
         local path
         path="master/${binary}"
-        echo "master" > "${FTL_BRANCH_FILE}"
-        chmod 644 "${FTL_BRANCH_FILE}"
+        set_ftl_branch "master"
     elif [[ "${1}" == "core" ]] ; then
         str="Fetching branches from ${PI_HOLE_GIT_URL}"
         echo -ne "  ${INFO} ${str}"
@@ -186,10 +195,11 @@ checkout() {
 
         echo -e "  ${INFO} Checking for ${COL_YELLOW}${binary}${COL_NC} binary on https://ftl.pi-hole.net"
 
-        if check_download_exists "${path}"; then
+        local download_status
+        check_download_exists "${path}" && download_status=0 || download_status=$?
+        if [ $download_status -eq 0 ]; then
             echo "  ${TICK} Binary exists"
-            echo "${2}" > "${FTL_BRANCH_FILE}"
-            chmod 644 "${FTL_BRANCH_FILE}"
+            set_ftl_branch "${2}"
             echo -e "  ${INFO} Switching to branch: ${COL_CYAN}${2}${COL_NC} from ${COL_CYAN}${oldbranch}${COL_NC}"
             FTLinstall "${binary}"
             restart_service pihole-FTL
@@ -210,15 +220,13 @@ checkout() {
             # Update local and remote versions via updatechecker
             "${PI_HOLE_SCRIPT_DIR}"/updatecheck.sh
         else
-            local status
-            status=$?
-            if [ $status -eq 1 ]; then
+            if [ $download_status -eq 1 ]; then
                 # Binary for requested branch is not available, may still be
                 # int he process of being built or CI build job failed
                 printf "  %b Binary for requested branch is not available, please try again later.\\n" "${CROSS}"
                 printf "      If the issue persists, please contact Pi-hole Support and ask them to re-generate the binary.\\n"
                 exit 1
-            elif [ $status -eq 2 ]; then
+            elif [ $download_status -eq 2 ]; then
                 printf "  %b Unable to download from ftl.pi-hole.net. Please check your Internet connection and try again later.\\n" "${CROSS}"
                 exit 1
             else

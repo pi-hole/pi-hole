@@ -49,7 +49,7 @@ OpenDNS (ECS, DNSSEC);208.67.222.222;208.67.220.220;2620:119:35::35;2620:119:53:
 Level3;4.2.2.1;4.2.2.2;;
 Comodo;8.26.56.26;8.20.247.20;;
 Quad9 (filtered, DNSSEC);9.9.9.9;149.112.112.112;2620:fe::fe;2620:fe::9
-Quad9 (unfiltered, no DNSSEC);9.9.9.10;149.112.112.10;2620:fe::10;2620:fe::fe:10
+Quad9 (unfiltered, DNSSEC);9.9.9.10;149.112.112.10;2620:fe::10;2620:fe::fe:10
 Quad9 (filtered, ECS, DNSSEC);9.9.9.11;149.112.112.11;2620:fe::11;2620:fe::fe:11
 Cloudflare (DNSSEC);1.1.1.1;1.0.0.1;2606:4700:4700::1111;2606:4700:4700::1001
 EOM
@@ -60,7 +60,7 @@ DNS_SERVERS_IPV6_ONLY=$(
 Google (ECS, DNSSEC);2001:4860:4860:0:0:0:0:8888;2001:4860:4860:0:0:0:0:8844
 OpenDNS (ECS, DNSSEC);2620:119:35::35;2620:119:53::53
 Quad9 (filtered, DNSSEC);2620:fe::fe;2620:fe::9
-Quad9 (unfiltered, no DNSSEC);2620:fe::10;2620:fe::fe:10
+Quad9 (unfiltered, DNSSEC);2620:fe::10;2620:fe::fe:10
 Quad9 (filtered, ECS, DNSSEC);2620:fe::11;2620:fe::fe:11
 Cloudflare (DNSSEC);2606:4700:4700::1111;2606:4700:4700::1001
 EOM
@@ -71,7 +71,6 @@ PI_HOLE_SCRIPT_DIR="/opt/pihole"
 PI_HOLE_CONFIG_DIR="/etc/pihole"
 PI_HOLE_GIT_DIR="/etc/.pihole"
 PI_HOLE_BIN_DIR="/usr/local/bin"
-PI_HOLE_LOG_DIR="/var/log/pihole"
 
 # shellcheck source="./advanced/Scripts/COL_TABLE"
 source "${PI_HOLE_SCRIPT_DIR}/COL_TABLE" || {
@@ -105,7 +104,8 @@ PI_HOLE_FILES=(list piholeDebug piholeLogFlush setupLCD update version gravity u
 PI_HOLE_V6_CONFIG="${PI_HOLE_CONFIG_DIR}/pihole.toml"
 fresh_install=true
 
-adlistFile="${PI_HOLE_CONFIG_DIR}/adlists.list"
+# an array to store blocklists that the user selects during the installation process.
+BLOCKLISTS=()
 # Pi-hole needs an IP address; to begin, these variables are empty since we don't know what the IP is until this script can run
 IPV4_ADDRESS=
 IPV6_ADDRESS=
@@ -117,23 +117,23 @@ PIHOLE_INTERFACE=
 # Where old configs go to if a v6 migration is performed
 V6_CONF_MIGRATION_DIR="${PI_HOLE_CONFIG_DIR}/migration_backup_v6"
 
-if [ -z "${USER}" ]; then
-    USER="$(id -un)"
-fi
-
 # dialog dimensions: Let dialog handle appropriate sizing.
 r=20
 c=70
+
+# Version of Pi-hole's meta package on APT based systems
+# Must be incremented whenever dependencies in PIHOLE_META_PACKAGE_CONTROL_APT change
+PIHOLE_META_VERSION_APT=0.8
 
 # Content of Pi-hole's meta package control file on APT based systems
 PIHOLE_META_PACKAGE_CONTROL_APT=$(
     cat <<EOM
 Package: pihole-meta
-Version: 0.6
+Version: ${PIHOLE_META_VERSION_APT}
 Maintainer: Pi-hole team <adblock@pi-hole.net>
 Architecture: all
 Description: Pi-hole dependency meta package
-Depends: awk,bash-completion,binutils,ca-certificates,cron|cron-daemon,curl,dialog,bind9-dnsutils|dnsutils,dns-root-data,git,grep,iproute2,iputils-ping,jq,libcap2,libcap2-bin,lshw,procps,psmisc,sudo,unzip
+Depends: awk,bash-completion,binutils,ca-certificates,cron|cron-daemon,curl,dialog,bind9-dnsutils|dnsutils,dns-root-data,git,grep,iproute2,iputils-ping,jq,libcap2,libcap2-bin,logrotate,lshw,procps,psmisc,util-linux,unzip
 Section: contrib/metapackages
 Priority: optional
 EOM
@@ -143,12 +143,12 @@ EOM
 PIHOLE_META_PACKAGE_CONTROL_RPM=$(
     cat <<EOM
 Name: pihole-meta
-Version: 0.3
+Version: 0.6
 Release: 1
 License: EUPL
 BuildArch: noarch
 Summary: Pi-hole dependency meta package
-Requires: bash-completion,bind-utils,binutils,ca-certificates,chkconfig,cronie,curl,dialog,findutils,gawk,git,grep,iproute,jq,libcap,lshw,procps-ng,psmisc,sudo,unzip
+Requires: bash-completion,bind-utils,binutils,ca-certificates,chkconfig,cronie,curl,dialog,diffutils,findutils,gawk,git,grep,iproute,jq,libcap,logrotate,lshw,procps-ng,psmisc,util-linux,unzip
 %description
 Pi-hole dependency meta package
 %prep
@@ -156,6 +156,15 @@ Pi-hole dependency meta package
 %files
 %install
 %changelog
+* Mon Nov 02 2026 Pi-hole Team - 0.6
+- Replace sudo with util-linux in the list of dependencies
+
+* Sat Oct 17 2026 Pi-hole Team - 0.5
+- Add diffutils to the list of dependencies
+
+* Thu Dec 18 2025 Pi-hole Team - 0.4
+- Add logrotate to the list of dependencies
+
 * Mon Jul 14 2025 Pi-hole Team - 0.3
 - Remove nmap-ncat from the list of dependencies
 
@@ -168,7 +177,7 @@ EOM
 )
 
 # List of required packages on APK based systems
-PIHOLE_META_VERSION_APK=0.2
+PIHOLE_META_VERSION_APK=0.4
 PIHOLE_META_DEPS_APK=(
     bash
     bash-completion
@@ -178,6 +187,7 @@ PIHOLE_META_DEPS_APK=(
     cronie
     curl
     dialog
+    gawk
     git
     grep
     iproute2-minimal # piholeARPTable.sh
@@ -190,8 +200,8 @@ PIHOLE_META_DEPS_APK=(
     ncurses
     procps-ng
     psmisc
+    setpriv
     shadow
-    sudo
     tzdata
     unzip
 )
@@ -257,6 +267,14 @@ is_command() {
     command -v "${check_command}" >/dev/null 2>&1
 }
 
+# /etc/pihole is owned by the pihole user, who can replace anything in it with a
+# symlink. Root would follow such a symlink, so anything written into
+# /etc/pihole must be written as pihole (GHSA-wp3p-45h3-2v82). Start from / so
+# the command does not inherit a working directory pihole cannot access.
+as_pihole() {
+    (cd / && setpriv --reuid=pihole --regid=pihole --init-groups -- "$@")
+}
+
 check_fresh_install() {
     # in case of an update (can be a v5 -> v6 or v6 -> v6 update) or repair
     if [[ -f "${PI_HOLE_V6_CONFIG}" ]] || [[ -f "${PI_HOLE_CONFIG_DIR}/setupVars.conf" ]]; then
@@ -276,8 +294,6 @@ package_manager_detect() {
         UPDATE_PKG_CACHE="${PKG_MANAGER} update"
         # The command we will use to actually install packages
         PKG_INSTALL="${PKG_MANAGER} -qq --no-install-recommends install"
-        # grep -c will return 1 if there are no matches. This is an acceptable condition, so we OR TRUE to prevent set -e exiting the script.
-        PKG_COUNT="${PKG_MANAGER} -s -o Debug::NoLocking=true upgrade | grep -c ^Inst || true"
         # The command we will use to remove packages (used in the uninstaller)
         PKG_REMOVE="${PKG_MANAGER} -y remove --purge"
 
@@ -292,8 +308,6 @@ package_manager_detect() {
 
         # These variable names match the ones for apt-get. See above for an explanation of what they are for.
         PKG_INSTALL="${PKG_MANAGER} install -y"
-        # CentOS package manager returns 100 when there are packages to update so we need to || true to prevent the script from exiting.
-        PKG_COUNT="${PKG_MANAGER} check-update | grep -E '(.i686|.x86|.noarch|.arm|.src|.riscv64)' | wc -l || true"
         # The command we will use to remove packages (used in the uninstaller)
         PKG_REMOVE="${PKG_MANAGER} remove -y"
 
@@ -302,7 +316,6 @@ package_manager_detect() {
         PKG_MANAGER="apk"
         UPDATE_PKG_CACHE="${PKG_MANAGER} update"
         PKG_INSTALL="${PKG_MANAGER} add"
-        PKG_COUNT="${PKG_MANAGER} list --upgradable -q | wc -l"
         PKG_REMOVE="${PKG_MANAGER} del"
 
     else
@@ -566,6 +579,54 @@ resetRepo() {
     # Return to where we came from
     popd &>/dev/null || return 1
     # Function succeeded, as "git reset" would have triggered a return earlier if it failed
+    return 0
+}
+
+mark_repos_safe() {
+    # The updatechecker cron job runs as the unprivileged "pihole" user so that
+    # root never writes into the pihole-owned /etc/pihole directory (see
+    # GHSA-xch2-4qxw-g5vj). git refuses to operate in the root-owned local repos
+    # when invoked by another user ("detected dubious ownership"), which would
+    # break local version detection, so record them in git's system-wide
+    # safe.directory list (safe.directory is only honoured from system/global
+    # config, hence --system).
+    #
+    # webInterfaceDir comes from pihole.toml, which the pihole user can edit, so
+    # it must not be trusted as given. If it were, that user could point it at a
+    # directory it controls, swap in a crafted repository and have root run git
+    # in it later (e.g. during `pihole -up`). So only trust a path that
+    #   - resolves (without symlinks) to a real directory,
+    #   - and, together with its .git, is owned by root and not world-writable,
+    #     i.e. that the pihole user cannot modify.
+    local repo
+    for repo in "${PI_HOLE_GIT_DIR}" "${webInterfaceDir}"; do
+        [[ -n "${repo}" ]] || continue
+        repo="$(cd "${repo}" 2>/dev/null && pwd -P)" || continue
+        [[ -n "${repo}" && -e "${repo}/.git" ]] || continue
+        if [[ ! -O "${repo}" || ! -O "${repo}/.git" ]] ||
+            [[ -n "$(find "${repo}" "${repo}/.git" -maxdepth 0 -perm /002 2>/dev/null)" ]]; then
+            # Skipping it silently would leave local version detection broken
+            # without a hint why (e.g. a Web repo still owned by www-data).
+            printf "  %b %s is not owned by root or is world-writable, so it is not marked as safe for git\\n" "${INFO}" "${repo}"
+            printf "      and its local version can't be detected. Make it root-owned and not world-writable, then run 'pihole -r'.\\n"
+            continue
+        fi
+        if ! git config --system --get-all safe.directory 2>/dev/null | grep -qxF "${repo}"; then
+            # Non-fatal: a missing entry only degrades version reporting, and
+            # the installer runs under 'set -e'.
+            git config --system --add safe.directory "${repo}" || true
+        fi
+    done
+
+    # git silently ignores a system config file that the pihole user cannot read,
+    # which is what happens if it was just created under a restrictive umask.
+    # It applies to every user, so it is meant to be world-readable anyway.
+    local gitconfig
+    gitconfig="$(git config --system --show-origin --get-all safe.directory 2>/dev/null | head -n 1 | cut -f 1)"
+    gitconfig="${gitconfig#file:}"
+    if [[ -f "${gitconfig}" ]]; then
+        chmod a+r "${gitconfig}" || true
+    fi
     return 0
 }
 
@@ -868,19 +929,16 @@ setDNS() {
         until [[ "${DNSSettingsCorrect}" = True ]]; do
             # Signal value, to be used if the user inputs an invalid IP address
             strInvalid="Invalid"
-            if [[ ! "${PIHOLE_DNS_1}" ]]; then
-                if [[ ! "${PIHOLE_DNS_2}" ]]; then
-                    # If the first and second upstream servers do not exist, do not prepopulate an IP address
-                    prePopulate=""
-                else
-                    # Otherwise, prepopulate the dialogue with the appropriate DNS value(s)
-                    prePopulate=", ${PIHOLE_DNS_2}"
-                fi
-            elif [[ "${PIHOLE_DNS_1}" ]] && [[ ! "${PIHOLE_DNS_2}" ]]; then
-                prePopulate="${PIHOLE_DNS_1}"
-            elif [[ "${PIHOLE_DNS_1}" ]] && [[ "${PIHOLE_DNS_2}" ]]; then
-                prePopulate="${PIHOLE_DNS_1}, ${PIHOLE_DNS_2}"
-            fi
+            # Prepopulate the dialog with any previously set DNS values
+            prePopulate=""
+            i=1
+            while true; do
+                varname="PIHOLE_DNS_${i}"
+                [[ -n "${!varname}" ]] || break
+                [[ -n "${prePopulate}" ]] && prePopulate+=", "
+                prePopulate+="${!varname}"
+                ((i++))
+            done
 
             # Prompt the user to enter custom upstream servers
             piholeDNS=$(dialog --no-shadow --keep-tite --output-fd 1 \
@@ -899,45 +957,93 @@ If you want to specify a port other than 53, separate it with a hash.\
                 ;;
             esac
 
-            # Clean user input and replace whitespace with comma.
+            # Clean user input: replace whitespace with comma, then collapse consecutive commas.
             piholeDNS="${piholeDNS//[[:blank:]]/,}"
+            while [[ "${piholeDNS}" == *,,* ]]; do piholeDNS="${piholeDNS//,,/,}"; done
+            piholeDNS="${piholeDNS#,}"
+            piholeDNS="${piholeDNS%,}"
 
-            # Separate the user input into the two DNS values (separated by a comma)
-            printf -v PIHOLE_DNS_1 "%s" "${piholeDNS%%,*}"
-            printf -v PIHOLE_DNS_2 "%s" "${piholeDNS##*,}"
+            # Clear any previously set PIHOLE_DNS_N variables before re-assigning.
+            i=1
+            while true; do
+                varname="PIHOLE_DNS_${i}"
+                [[ -n "${!varname}" ]] || break
+                unset "${varname}"
+                ((i++))
+            done
 
-            # If the first DNS value is invalid (neither IPv4 nor IPv6) or empty, set PIHOLE_DNS_1="Invalid"
-            if ! valid_ip "${PIHOLE_DNS_1}" && ! valid_ip6 "${PIHOLE_DNS_1}" || [[ -z "${PIHOLE_DNS_1}" ]]; then
-                PIHOLE_DNS_1=${strInvalid}
+            # Split the cleaned input on commas and assign each entry to PIHOLE_DNS_N.
+            IFS=',' read -ra dns_array <<< "${piholeDNS}"
+            i=1
+            for entry in "${dns_array[@]}"; do
+                [[ -z "${entry}" ]] && continue
+                printf -v "PIHOLE_DNS_${i}" "%s" "${entry}"
+                ((i++))
+            done
+
+            # Validate each DNS entry; build a list of invalid values.
+            invalidList=""
+            i=1
+            while true; do
+                varname="PIHOLE_DNS_${i}"
+                val="${!varname}"
+                [[ -n "${val}" ]] || break
+                if ! valid_ip "${val}" && ! valid_ip6 "${val}"; then
+                    printf -v "${varname}" "%s" "${strInvalid}"
+                    invalidList+=" ${val},"
+                fi
+                ((i++))
+            done
+            # Require at least one DNS server to have been entered.
+            if [[ -z "${PIHOLE_DNS_1}" ]]; then
+                PIHOLE_DNS_1="${strInvalid}"
+                invalidList+=" (none),"
             fi
-            # If the second DNS value is invalid but not empty, set PIHOLE_DNS_2="Invalid"
-            if ! valid_ip "${PIHOLE_DNS_2}" && ! valid_ip6 "${PIHOLE_DNS_2}" && [[ -n "${PIHOLE_DNS_2}" ]]; then
-                PIHOLE_DNS_2=${strInvalid}
-            fi
-            # If either of the DNS servers are invalid,
-            if [[ "${PIHOLE_DNS_1}" == "${strInvalid}" ]] || [[ "${PIHOLE_DNS_2}" == "${strInvalid}" ]]; then
-                # explain this to the user,
+            # Remove trailing comma from list.
+            invalidList="${invalidList%,}"
+
+            # If any entries were invalid, explain to the user and retry.
+            if [[ -n "${invalidList}" ]]; then
                 dialog --no-shadow --keep-tite \
                     --title "Invalid IP Address(es)" \
                     --backtitle "Invalid IP" \
-                    --msgbox "\\nOne or both of the entered IP addresses were invalid. Please try again.\
-\\n\\nInvalid IPs: ${PIHOLE_DNS_1}, ${PIHOLE_DNS_2}" \
+                    --msgbox "\\nOne or more of the entered IP addresses were invalid. Please try again.\
+\\n\\nInvalid IPs:${invalidList}" \
                     "${r}" "${c}"
 
-                # set the variables back to nothing,
-                if [[ "${PIHOLE_DNS_1}" == "${strInvalid}" ]]; then
-                    PIHOLE_DNS_1=""
-                fi
-                if [[ "${PIHOLE_DNS_2}" == "${strInvalid}" ]]; then
-                    PIHOLE_DNS_2=""
-                fi
-                # and continue the loop.
+                # Keep valid entries and discard invalid ones, then re-compact the numbering.
+                valid_entries=()
+                i=1
+                while true; do
+                    varname="PIHOLE_DNS_${i}"
+                    val="${!varname}"
+                    [[ -n "${val}" ]] || break
+                    if [[ "${val}" != "${strInvalid}" ]]; then
+                        valid_entries+=("${val}")
+                    fi
+                    unset "${varname}"
+                    ((i++))
+                done
+                for i in "${!valid_entries[@]}"; do
+                    printf -v "PIHOLE_DNS_$((i + 1))" "%s" "${valid_entries[${i}]}"
+                done
+
                 DNSSettingsCorrect=False
             else
+                # Build confirmation message listing every DNS server.
+                local confirmDNSMsg="Are these settings correct?\\n"
+                i=1
+                while true; do
+                    varname="PIHOLE_DNS_${i}"
+                    val="${!varname}"
+                    [[ -n "${val}" ]] || break
+                    confirmDNSMsg+=$'\t'"DNS Server ${i}:"$'\t'"${val}\\n"
+                    ((i++))
+                done
                 dialog --no-shadow --no-collapse --keep-tite \
                     --backtitle "Specify Upstream DNS Provider(s)" \
                     --title "Upstream DNS Provider(s)" \
-                    --yesno "Are these settings correct?\\n"$'\t'"DNS Server 1:"$'\t'"${PIHOLE_DNS_1}\\n"$'\t'"DNS Server 2:"$'\t'"${PIHOLE_DNS_2}" \
+                    --yesno "${confirmDNSMsg}" \
                     "${r}" "${c}" && result=0 || result=$?
 
                 case ${result} in
@@ -1032,10 +1138,6 @@ setPrivacyLevel() {
 
 # A function to display a list of example blocklists for users to select
 chooseBlocklists() {
-    # Back up any existing adlist file, on the off chance that it exists.
-    if [[ -f "${adlistFile}" ]]; then
-        mv "${adlistFile}" "${adlistFile}.old"
-    fi
     # Let user select (or not) blocklists
     dialog --no-shadow --keep-tite \
         --backtitle "Pi-hole Installation" \
@@ -1050,7 +1152,7 @@ chooseBlocklists() {
     "${DIALOG_OK}")
         # If they chose yes,
         printf "  %b Installing StevenBlack's Unified Hosts List\\n" "${INFO}"
-        echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" >>"${adlistFile}"
+        BLOCKLISTS+=("https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts")
         ;;
     "${DIALOG_CANCEL}")
         # If they chose no,
@@ -1062,30 +1164,12 @@ chooseBlocklists() {
         exit 1
         ;;
     esac
-    # Create an empty adList file with appropriate permissions.
-    if [ ! -f "${adlistFile}" ]; then
-        install -m 644 /dev/null "${adlistFile}"
-    else
-        chmod 644 "${adlistFile}"
-    fi
-}
-
-# Used only in unattended setup
-# If there is already the adListFile, we keep it, else we create it using all default lists
-installDefaultBlocklists() {
-    # In unattended setup, could be useful to use userdefined blocklist.
-    # If this file exists, we avoid overriding it.
-    if [[ -f "${adlistFile}" ]]; then
-        return
-    fi
-    echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" >>"${adlistFile}"
 }
 
 move_old_dnsmasq_ftl_configs() {
-    # Create migration directory ${PI_HOLE_CONFIG_DIR}/migration_backup_v6
-    # and make it owned by pihole:pihole
-    mkdir -p "${V6_CONF_MIGRATION_DIR}"
-    chown pihole:pihole "${V6_CONF_MIGRATION_DIR}"
+    # Create migration directory ${PI_HOLE_CONFIG_DIR}/migration_backup_v6 as the pihole
+    # user, so a symlink planted at that path cannot redirect root
+    as_pihole mkdir -p "${V6_CONF_MIGRATION_DIR}"
 
     # Move all conf files originally created by Pi-hole into this directory
     # - 01-pihole.conf
@@ -1093,8 +1177,17 @@ move_old_dnsmasq_ftl_configs() {
     # - 04-pihole-static-dhcp.conf
     # - 05-pihole-custom-cname.conf
     # - 06-rfc6761.conf
-    mv /etc/dnsmasq.d/0{1,2,4,5}-pihole*.conf "${V6_CONF_MIGRATION_DIR}/" 2>/dev/null || true
-    mv /etc/dnsmasq.d/06-rfc6761.conf "${V6_CONF_MIGRATION_DIR}/" 2>/dev/null || true
+    # Root only removes the originals from the root-owned /etc/dnsmasq.d; the
+    # copy into the pihole-owned directory is made by the pihole user
+    local conf
+    for conf in /etc/dnsmasq.d/0{1,2,4,5}-pihole*.conf /etc/dnsmasq.d/06-rfc6761.conf; do
+        [[ -f "${conf}" ]] || continue
+        if as_pihole cp "${conf}" "${V6_CONF_MIGRATION_DIR}/"; then
+            rm -f "${conf}"
+        else
+            printf "  %b Unable to move %s to %s\\n" "${CROSS}" "${conf}" "${V6_CONF_MIGRATION_DIR}"
+        fi
+    done
 
     # If the dnsmasq main config file exists
     local dnsmasq_conf="/etc/dnsmasq.conf"
@@ -1167,17 +1260,18 @@ installScripts() {
         # move into the directory
         cd "${PI_HOLE_GIT_DIR}"
         # Install the scripts by:
-        #  -o setting the owner to the user
+        #  -o setting the owner to root. Root runs these scripts, so no other account may own them:
+        #     $USER is not always root here (e.g. after su without -)
         #  -Dm755 create all leading components of destination except the last, then copy the source to the destination and setting the permissions to 755
         #
         # This first one is the directory
-        install -o "${USER}" -Dm755 -d "${PI_HOLE_SCRIPT_DIR}"
+        install -o root -Dm755 -d "${PI_HOLE_SCRIPT_DIR}"
         # The rest are the scripts Pi-hole needs
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_SCRIPT_DIR}" gravity.sh
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_SCRIPT_DIR}" ./advanced/Scripts/*.sh
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_SCRIPT_DIR}" ./automated\ install/uninstall.sh
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_SCRIPT_DIR}" ./advanced/Scripts/COL_TABLE
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_BIN_DIR}" pihole
+        install -o root -Dm755 -t "${PI_HOLE_SCRIPT_DIR}" gravity.sh
+        install -o root -Dm755 -t "${PI_HOLE_SCRIPT_DIR}" ./advanced/Scripts/*.sh
+        install -o root -Dm755 -t "${PI_HOLE_SCRIPT_DIR}" ./automated\ install/uninstall.sh
+        install -o root -Dm755 -t "${PI_HOLE_SCRIPT_DIR}" ./advanced/Scripts/COL_TABLE
+        install -o root -Dm755 -t "${PI_HOLE_BIN_DIR}" pihole
         install -Dm644 ./advanced/bash-completion/pihole.bash /etc/bash_completion.d/pihole
         install -Dm644 ./advanced/bash-completion/pihole-ftl.bash /etc/bash_completion.d/pihole-FTL
         printf "%b  %b %s\\n" "${OVER}" "${TICK}" "${str}"
@@ -1197,9 +1291,10 @@ installConfigs() {
     # Ensure that permissions are correctly set
     chown -R pihole:pihole "${PI_HOLE_CONFIG_DIR}"
 
-    # Install empty custom.list file if it does not exist
+    # Install empty custom.list file if it does not exist. Create it as the
+    # pihole user: install -D follows a symlink planted at hosts/
     if [[ ! -r "${PI_HOLE_CONFIG_DIR}/hosts/custom.list" ]]; then
-        if ! install -D -T -o pihole -g pihole -m 660 /dev/null "${PI_HOLE_CONFIG_DIR}/hosts/custom.list" &>/dev/null; then
+        if ! as_pihole install -D -T -m 660 /dev/null "${PI_HOLE_CONFIG_DIR}/hosts/custom.list" &>/dev/null; then
             printf "  %b Error: Unable to initialize configuration file %s/custom.list\\n" "${COL_RED}" "${PI_HOLE_CONFIG_DIR}/hosts"
             return 1
         fi
@@ -1245,10 +1340,6 @@ install_manpage() {
     if [[ ! -d "/usr/local/share/man/man8" ]]; then
         # if not present, create man8 directory
         install -d -m 755 /usr/local/share/man/man8
-    fi
-    if [[ ! -d "/usr/local/share/man/man5" ]]; then
-        # if not present, create man5 directory
-        install -d -m 755 /usr/local/share/man/man5
     fi
     # Testing complete, copy the files & update the man db
     install -D -m 644 -T ${PI_HOLE_GIT_DIR}/manpages/pihole.8 /usr/local/share/man/man8/pihole.8
@@ -1372,8 +1463,8 @@ EOF
 }
 
 update_package_cache() {
-    # Update package cache on apt based OSes. Do this every time since
-    # it's quick and packages can be updated at any time.
+    # Update package cache on apt based OSes. Only called when pihole-meta is
+    # absent or outdated, so new dependencies can be resolved by apt.
 
     # Local, named variables
     local str="Update local cache of available packages"
@@ -1392,23 +1483,6 @@ update_package_cache() {
         printf "%b  %b %s\\n" "${OVER}" "${CROSS}" "${str}"
         printf "  %b Error: Unable to update package cache. Please try \"%s\"%b\\n" "${COL_RED}" "sudo ${UPDATE_PKG_CACHE}" "${COL_NC}"
         return 1
-    fi
-}
-
-# Let user know if they have outdated packages on their system and
-# advise them to run a package update at soonest possible.
-notify_package_updates_available() {
-    # Local, named variables
-    local str="Checking ${PKG_MANAGER} for upgraded packages"
-    printf "\\n  %b %s..." "${INFO}" "${str}"
-    # Store the list of packages in a variable
-    updatesToInstall=$(eval "${PKG_COUNT}")
-
-    if [[ "${updatesToInstall}" -eq 0 ]]; then
-        printf "%b  %b %s... up to date!\\n\\n" "${OVER}" "${TICK}" "${str}"
-    else
-        printf "%b  %b %s... %s updates available\\n" "${OVER}" "${TICK}" "${str}" "${updatesToInstall}"
-        printf "  %b %bIt is recommended to update your OS after installing the Pi-hole!%b\\n\\n" "${INFO}" "${COL_GREEN}" "${COL_NC}"
     fi
 }
 
@@ -1503,11 +1577,11 @@ installCron() {
     fi
 }
 
-# Gravity is a very important script as it aggregates all of the domains into a single HOSTS formatted list,
+# Gravity is a very important script as it aggregates all of the domains into a single database
 # which is what Pi-hole needs to begin blocking ads
 runGravity() {
-    # Run gravity in the current shell as user pihole
-    { sudo -u pihole bash ${PI_HOLE_SCRIPT_DIR}/gravity.sh --force; }
+    # gravity.sh drops to the pihole user itself
+    { bash ${PI_HOLE_SCRIPT_DIR}/gravity.sh --force; }
 }
 
 # Check if the pihole user exists and create if it does not
@@ -1581,47 +1655,60 @@ create_pihole_user() {
 # Install the logrotate script
 installLogrotate() {
     local str="Installing latest logrotate script"
-    local target="${PI_HOLE_CONFIG_DIR}/logrotate"
-    local logfileUpdate=false
+    local target=/etc/logrotate.d/pihole
+    local template="${PI_HOLE_GIT_DIR}/advanced/Templates/logrotate"
+    local rendered current rendered_643 current_643
+    local logusergroup
 
-    printf "\\n  %b %s..." "${INFO}" "${str}"
-    if [[ -f ${target} ]]; then
+    # Remove remnants from older Pi-hole versions: the logrotate config used to
+    # live in /etc/pihole/, and logrotate state was tracked in a Pi-hole-specific
+    # file instead of the system's default state file. Leaving these around is
+    # harmless but can be confusing when debugging.
+    rm -f "${PI_HOLE_CONFIG_DIR}/logrotate"
+    rm -f /var/lib/logrotate/pihole
 
-        # Account for changed logfile paths from /var/log -> /var/log/pihole made in core v5.11.
-        if grep -q "/var/log/pihole.log" ${target} || grep -q "/var/log/pihole-FTL.log" ${target}; then
-            sed -i "s:/var/log/pihole.log:${PI_HOLE_LOG_DIR}/pihole.log:g" ${target}
-            sed -i "s:/var/log/pihole-FTL.log:${PI_HOLE_LOG_DIR}/FTL.log:g" ${target}
+    # The v6.4.3 template is the one shape that is both broken under FTL's cached
+    # file descriptor (no postrotate for FTL.log and webserver.log) and unmodified
+    # by the user on systems that installed v6.4.3. Render it to detect and replace.
+    rendered_643="$(mktemp /tmp/pihole-logrotate-643.XXXXXX)"
+    cat > "${rendered_643}" << 'EOF'
+/var/log/pihole/pihole.log {
+    # su #
+    daily
+    create 640 pihole pihole
+    rotate 5
+    compress
+    delaycompress
+    notifempty
+    nomail
+    postrotate
+        kill -USR2 $(cat /run/pihole-FTL.pid 2>/dev/null) 2>/dev/null || true
+    endscript
+}
 
-            printf "\\n\\t%b Old log file paths updated in existing logrotate file. \\n" "${INFO}"
-            logfileUpdate=true
-        fi
+# FTL.log and webserver.log are opened and closed for each line, therefore no postrotate is needed
+/var/log/pihole/FTL.log {
+    # su #
+    weekly
+    create 640 pihole pihole
+    rotate 3
+    compress
+    delaycompress
+    notifempty
+    nomail
+}
 
-        # Account for added webserver.log in v6.0
-        if ! grep -q "${PI_HOLE_LOG_DIR}/webserver.log" ${target}; then
-            echo "${PI_HOLE_LOG_DIR}/webserver.log {
-# su #
-weekly
-copytruncate
-rotate 3
-compress
-delaycompress
-notifempty
-nomail
-}" >> ${target}
-
-            printf "\\n\\t%b webserver.log added to logrotate file. \\n" "${INFO}"
-            logfileUpdate=true
-        fi
-        if [[ "${logfileUpdate}" == false ]]; then
-            printf "\\n\\t%b Existing logrotate file found. No changes made.\\n" "${INFO}"
-            return
-        fi
-    else
-        # Copy the file over from the local repo
-        # Logrotate config file must be owned by root and not writable by group or other
-        install -o root -g root -D -m 644 -T "${PI_HOLE_GIT_DIR}"/advanced/Templates/logrotate ${target}
-    fi
-
+/var/log/pihole/webserver.log {
+    # su #
+    weekly
+    create 640 pihole pihole
+    rotate 3
+    compress
+    delaycompress
+    notifempty
+    nomail
+}
+EOF
     # Different operating systems have different user / group
     # settings for logrotate that makes it impossible to create
     # a static logrotate file that will work with e.g.
@@ -1629,11 +1716,67 @@ nomail
     # customize the logrotate script here in order to reflect
     # the local properties of the /var/log directory
     logusergroup="$(stat -c '%U %G' /var/log)"
-    # If there is a usergroup for log rotation,
+
+    # If there is a usergroup for log rotation, replace the placeholder with it
     if [[ -n "${logusergroup}" ]]; then
-        # replace the line in the logrotate script with that usergroup.
-        sed -i "s/# su #/su ${logusergroup}/g;" ${target}
+        sed -i "s/# su #/su ${logusergroup}/g;" "${rendered_643}"
     fi
+    current_643="${rendered_643}"
+
+    # Render the current template with the su line substituted. The installed copy
+    # always carries the substituted line while the raw template holds the "# su #"
+    # placeholder, so comparing against the raw template would always report a diff.
+    rendered="$(mktemp /tmp/pihole-logrotate.XXXXXX)"
+    install -o root -g root -m 644 -T "${template}" "${rendered}"
+    # If there is a usergroup for log rotation, replace the placeholder with it
+    if [[ -n "${logusergroup}" ]]; then
+        sed -i "s/# su #/su ${logusergroup}/g;" "${rendered}"
+    fi
+    current="${rendered}"
+
+    # Older files signal whatever the pihole-owned PID file contains, so swap in the
+    # validated lookup. The v6.4.3 reference gets the same swap so it still matches
+    local old_kill new_kill file content
+    old_kill='kill -USR2 $(cat /run/pihole-FTL.pid 2>/dev/null) 2>/dev/null || true'
+    new_kill='. /opt/pihole/utils.sh; pid="$(getFTLPID)"; [ "${pid}" -gt 0 ] && kill -USR2 "${pid}" 2>/dev/null || true'
+    for file in "${target}" "${rendered_643}"; do
+        [[ -f "${file}" ]] || continue
+        content="$(<"${file}")"
+        if [[ "${content}" == *"${old_kill}"* ]]; then
+            printf '%s\n' "${content//"${old_kill}"/"${new_kill}"}" > "${file}"
+        fi
+    done
+
+    printf "\\n  %b %s..." "${INFO}" "${str}"
+    if [[ -f ${target} ]]; then
+        if diff -q "${target}" "${current}" >/dev/null; then
+            printf "\\n\\t%b logrotate file is up to date.\\n" "${TICK}"
+            rm -f "${rendered}" "${rendered_643}"
+            return
+        elif diff -q "${target}" "${current_643}" >/dev/null; then
+            # The installed file is the unmodified v6.4.3 version, which lacks
+            # the postrotate signal for FTL.log and webserver.log. Replace it
+            # with the current template so those logs get rotated correctly.
+            install -o root -g root -m 644 -T "${current}" "${target}"
+            printf "\\n\\t%b Upgraded the unmodified v6.4.3 logrotate file.\\n" "${TICK}"
+            rm -f "${rendered}" "${rendered_643}"
+            return
+        else
+            # The file was customized by the user. Do not touch it, but tell
+            # them what is missing so they can fix it themselves.
+            printf "\\n\\t%b logrotate file is outdated and differs from the default. Not updating.\\n" "${INFO}"
+            printf "\\n\\t%b Ensure all logfiles send the %bUSR2%b signal to FTL after rotation (postrotate).\\n" "${INFO}" "${COL_RED}" "${COL_NC}"
+            rm -f "${rendered}" "${rendered_643}"
+            return
+        fi
+    else
+        # Copy the rendered file over. It already carries the substituted su
+        # line, so no further customization is needed.
+        # Logrotate config file must be owned by root and not writable by group or other
+        install -o root -g root -D -m 644 -T "${current}" "${target}"
+    fi
+
+    rm -f "${rendered}" "${rendered_643}"
     printf "%b  %b %s\\n" "${OVER}" "${TICK}" "${str}"
 }
 
@@ -1804,6 +1947,7 @@ clone_or_reset_repos() {
         printf "  %b Resetting local repos\\n" "${INFO}"
 
         # import getFTLConfigValue from utils.sh
+        # shellcheck source="./advanced/Scripts/utils.sh"
         source "/opt/pihole/utils.sh"
         # Use the configured Web repo location on repair/update
         webInterfaceDir=$(getFTLConfigValue "webserver.paths.webroot")$(getFTLConfigValue "webserver.paths.webhome")
@@ -1815,7 +1959,7 @@ clone_or_reset_repos() {
                 exit 1
             }
         # Reset the Web repo
-        resetRepo ${webInterfaceDir} ||
+        resetRepo "${webInterfaceDir}" ||
             {
                 printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${webInterfaceDir}" "${COL_NC}"
                 exit 1
@@ -1835,6 +1979,9 @@ clone_or_reset_repos() {
                 exit 1
             }
     fi
+
+    # Let the "pihole"-user updatechecker cron job read these root-owned repos
+    mark_repos_safe
 }
 
 # Download FTL binary to random temp directory and install FTL binary
@@ -1876,8 +2023,9 @@ FTLinstall() {
         if sha1sum --status --quiet -c "${binary}".sha1; then
             printf "transferred... "
 
-            # Before stopping FTL, we download the macvendor database
-            curl -sSL "https://ftl.pi-hole.net/macvendor.db" -o "${PI_HOLE_CONFIG_DIR}/macvendor.db" || true
+            # Before stopping FTL, we download the macvendor database. It goes
+            # into the pihole-owned /etc/pihole, so download it as that user
+            as_pihole curl -sSL "https://ftl.pi-hole.net/macvendor.db" -o "${PI_HOLE_CONFIG_DIR}/macvendor.db" || true
 
 
             # If the binary already exists in /usr/bin, then we need to stop the service
@@ -2039,8 +2187,8 @@ FTLcheckUpdate() {
 
         # Check whether or not the binary for this FTL branch actually exists. If not, then there is no update!
         local status
-        if ! check_download_exists "${path}"; then
-            status=$?
+        check_download_exists "${path}" && status=0 || status=$?
+        if [ "${status}" -ne 0 ]; then
             if [ "${status}" -eq 1 ]; then
                 printf "  %b Branch \"%s\" is not available.\\n" "${INFO}" "${ftlBranch}"
                 printf "  %b Use %bpihole checkout ftl [branchname]%b to switch to a valid branch.\\n" "${INFO}" "${COL_GREEN}" "${COL_NC}"
@@ -2152,9 +2300,10 @@ make_temporary_log() {
 copy_to_install_log() {
     # Copy the contents of file descriptor 3 into the install log
     # Since we use color codes such as '\e[1;33m', they should be removed
-    sed 's/\[[0-9;]\{1,5\}m//g' </proc/$$/fd/3 >"${installLogLoc}"
-    chmod 644 "${installLogLoc}"
-    chown pihole:pihole "${installLogLoc}"
+    # Root reads this shell's fd 3, but the log is written by the pihole user
+    # because it lives in the pihole-owned /etc/pihole
+    # shellcheck disable=SC2016 # $1 is expanded by the inner shell
+    sed 's/\[[0-9;]\{1,5\}m//g' </proc/$$/fd/3 | as_pihole sh -c 'umask 022 && cat >"$1"' sh "${installLogLoc}"
 }
 
 disableLighttpd() {
@@ -2265,26 +2414,34 @@ main() {
         printf "      The Pi-hole requires elevated privileges to install and run\\n"
         printf "      Please check the installer for any concerns regarding this requirement\\n"
         printf "      Make sure to download this script from a trusted source\\n\\n"
-        printf "  %b Sudo utility check" "${INFO}"
+        printf "  %b Privilege escalation utility check" "${INFO}"
 
-        # If the sudo command exists, try rerunning as admin
+        # Identify whether sudo or doas is present
+        local SUDO_COMMAND
         if is_command sudo; then
-            printf "%b  %b Sudo utility check\\n" "${OVER}" "${TICK}"
+            printf "%b  %b Privilege escalation utility check - sudo present\\n" "${OVER}" "${TICK}"
+            SUDO_COMMAND="sudo"
+        elif is_command doas; then
+            printf "%b  %b Privilege escalation utility check - doas present\\n" "${OVER}" "${TICK}"
+            SUDO_COMMAND="doas"
+        fi
 
+        # If the sudo/doas command exists, try rerunning as admin
+        if [[ -n "${SUDO_COMMAND}" ]]; then
             # when run via curl piping
             if [[ "$0" == "bash" ]]; then
                 # Download the install script and run it with admin rights
-                exec curl -sSL https://install.pi-hole.net | sudo bash "$@"
+                exec curl -sSL https://install.pi-hole.net | "${SUDO_COMMAND}" bash "$@"
             else
                 # when run via calling local bash script
-                exec sudo bash "$0" "$@"
+                exec "${SUDO_COMMAND}" bash "$0" "$@"
             fi
 
             exit $?
         else
             # Otherwise, tell the user they need to run the script as root, and bail
-            printf "%b  %b Sudo utility check\\n" "${OVER}" "${CROSS}"
-            printf "  %b Sudo is needed for the Web Interface to run pihole commands\\n\\n" "${INFO}"
+            printf "%b  %b Privilege escalation utility check\\n" "${OVER}" "${CROSS}"
+            printf "  %b Elevated privileges are needed to install Pi-hole\\n\\n" "${INFO}"
             printf "  %b %bPlease re-run this installer as root${COL_NC}\\n" "${INFO}" "${COL_RED}"
             exit 1
         fi
@@ -2302,13 +2459,18 @@ main() {
     # Check for supported package managers so that we may install dependencies
     package_manager_detect
 
-    # Update package cache only on apt based systems
+    # Only update the apt package cache when pihole-meta is absent or outdated.
+    # On a fresh install the package won't exist yet so the cache update always
+    # runs. On upgrades it only runs when the meta version has bumped, meaning
+    # new dependencies may have been added. This saves time and I/O on
+    # resource-constrained hardware (e.g. SD cards).
     if is_command apt-get; then
+        local installed_meta_version
+        installed_meta_version=$(dpkg-query -W -f='${Version}' pihole-meta 2>/dev/null) || true
+        if dpkg --compare-versions "${installed_meta_version}" lt "${PIHOLE_META_VERSION_APT}"; then
             update_package_cache || exit 1
+        fi
     fi
-
-    # Notify user of package availability
-    notify_package_updates_available
 
     # Build dependency package
     build_dependency_package
@@ -2355,15 +2517,16 @@ main() {
         setLogging
         # Let the user decide the FTL privacy level
         setPrivacyLevel
-    else
-        # Setup adlist file if not exists
-        installDefaultBlocklists
     fi
     # Download or reset the appropriate git repos depending on the 'repair' flag
     clone_or_reset_repos
 
     # Create the pihole user
     create_pihole_user
+
+    # Hand /etc/pihole to the pihole user before anything below writes into it
+    # as that user. On a fresh install it was created root-owned above.
+    chown pihole:pihole "${PI_HOLE_CONFIG_DIR}"
 
     # Download and install FTL
     local binary
@@ -2408,7 +2571,13 @@ main() {
     # but before starting or resttarting the ftl service
     disable_resolved_stublistener
 
-    if [[ "${fresh_install}" == false ]]; then
+    # Creating/updating gravity database needs pihole-FTL installed
+    if [[ "${fresh_install}" == true ]]; then
+        # Create and update gravity database on new installs
+        ${PI_HOLE_SCRIPT_DIR}/gravity.sh --newdb
+        # add chosen blocklists to the adlist table
+        ${PI_HOLE_SCRIPT_DIR}/gravity.sh --addadlist "${BLOCKLISTS[@]}"
+    else
         # Check if gravity database needs to be upgraded. If so, do it without rebuilding
         # gravity altogether. This may be a very long running task needlessly blocking
         # the update process.
@@ -2432,11 +2601,20 @@ main() {
         # needs to be done after FTL service has been started, otherwise pihole.toml does not exist
         # set on fresh installations by setDNS() and setPrivacyLevel() and setLogging()
 
-        # Upstreams may be needed in order to run gravity.sh
-        if [ -n "${PIHOLE_DNS_1}" ]; then
-            local string="\"${PIHOLE_DNS_1}\""
-            [ -n "${PIHOLE_DNS_2}" ] && string+=", \"${PIHOLE_DNS_2}\""
-            setFTLConfigValue "dns.upstreams" "[ ${string} ]"
+        # Upstreams may be needed in order to run gravity.sh.
+        # Build the dns.upstreams array from all PIHOLE_DNS_N variables.
+        local dns_strings=""
+        i=1
+        while true; do
+            varname="PIHOLE_DNS_${i}"
+            val="${!varname}"
+            [[ -n "${val}" ]] || break
+            [[ -n "${dns_strings}" ]] && dns_strings+=", "
+            dns_strings+="\"${val}\""
+            ((i++))
+        done
+        if [ -n "${dns_strings}" ]; then
+            setFTLConfigValue "dns.upstreams" "[ ${dns_strings} ]"
         fi
 
         if [ -n "${QUERY_LOGGING}" ]; then

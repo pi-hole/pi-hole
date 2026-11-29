@@ -12,6 +12,14 @@
 
 export LC_ALL=C
 
+# Never run gravity as root, as it writes to paths taken from the pihole-owned config.
+# /etc/pihole may still be root-owned when gravity runs before the FTL prestart script.
+# Without a terminal on stdin, mv replaces leftover root-owned files instead of prompting
+if [[ "${EUID}" -eq 0 ]]; then
+  chown pihole:pihole /etc/pihole
+  exec setpriv --reuid=pihole --regid=pihole --init-groups -- bash "$0" "$@" </dev/null
+fi
+
 PI_HOLE_SCRIPT_DIR="/opt/pihole"
 # Source utils.sh for GetFTLConfigValue
 # shellcheck source=./advanced/Scripts/utils.sh
@@ -25,20 +33,12 @@ PIHOLE_COMMAND="/usr/local/bin/${basename}"
 
 piholeDir="/etc/${basename}"
 
-# Gravity aux files directory
-listsCacheDir="${piholeDir}/listsCache"
-
-# Legacy (pre v5.0) list file locations
-whitelistFile="${piholeDir}/whitelist.txt"
-blacklistFile="${piholeDir}/blacklist.txt"
-regexFile="${piholeDir}/regex.list"
-adListFile="${piholeDir}/adlists.list"
-
 PI_HOLE_GIT_DIR="/etc/.pihole"
 GRAVITYDB=$(getFTLConfigValue files.gravity)
 GRAVITY_TMPDIR=$(getFTLConfigValue files.gravity_tmp)
 gravityDBschema="${PI_HOLE_GIT_DIR}/advanced/Templates/gravity.db.sql"
 gravityDBcopy="${PI_HOLE_GIT_DIR}/advanced/Templates/gravity_copy.sql"
+gravityDBresync="${PI_HOLE_GIT_DIR}/advanced/Templates/gravity_resync.sql"
 # shellcheck source=./advanced/Scripts/database_migration/gravity-db.sh
 source "${PI_HOLE_GIT_DIR}/advanced/Scripts/database_migration/gravity-db.sh"
 
@@ -62,6 +62,9 @@ gravityOLDfile="${gravityDIR}/gravity_old.db"
 gravityBCKdir="${gravityDIR}/gravity_backups"
 gravityBCKfile="${gravityBCKdir}/gravity.db"
 
+# Gravity aux files directory
+listsCacheDir="${gravityDIR}/listsCache"
+
 fix_owner_permissions() {
   # Fix ownership and permissions for the specified file
   # User and group are set to pihole:pihole
@@ -69,33 +72,37 @@ fix_owner_permissions() {
   chown pihole:pihole "${1}"
   chmod 664 "${1}"
 
-  # Ensure the containing directory is group writable
-  chmod g+w "$(dirname -- "${1}")"
+  # Ensure the containing directory is owned by pihole:pihole
+  # so the pihole user can write to it without requiring group-write
+  # permissions (which would change the directory mode unexpectedly)
+  chown pihole:pihole "$(dirname -- "${1}")"
 }
 
 # Generate new SQLite3 file from schema template
 generate_gravity_database() {
   if ! pihole-FTL sqlite3 -ni "${gravityDBfile}" <"${gravityDBschema}"; then
     echo -e "   ${CROSS} Unable to create ${gravityDBfile}"
-    return 1
+    gravity_Cleanup "error"
   fi
   fix_owner_permissions "${gravityDBfile}"
 }
 
 # Build gravity tree
 gravity_build_tree() {
+  local table="$1"
   local str
-  str="Building tree"
+  str="Building ${table} tree"
   echo -ne "  ${INFO} ${str}..."
 
   # The index is intentionally not UNIQUE as poor quality adlists may contain domains more than once
-  output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "CREATE INDEX idx_gravity ON gravity (domain, adlist_id);"; } 2>&1)
+  output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "CREATE INDEX idx_${table} ON ${table} (domain, adlist_id);"; } 2>&1)
   status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to build gravity tree in ${gravityTEMPfile}\\n  ${output}"
+    echo -e "\\n  ${CROSS} Unable to build ${table} tree in ${gravityTEMPfile}\\n"
+    echo -e "  ${CROSS} ${output}\\n"
     echo -e "  ${INFO} If you have a large amount of domains, make sure your Pi-hole has enough RAM available\\n"
-    return 1
+    gravity_Cleanup "error"
   fi
   echo -e "${OVER}  ${TICK} ${str}"
 }
@@ -109,8 +116,28 @@ rotate_gravity_backup() {
   done
 }
 
+# Take over the list changes made while gravity was running, keeping what this run
+# found out about each list
+gravity_resync_lists() {
+  local resyncGravity
+  resyncGravity="$(cat "${gravityDBresync}")"
+  if [[ "${gravityDBfile}" != "${gravityDBfile_default}" ]]; then
+    resyncGravity="${resyncGravity//"${gravityDBfile_default}"/"${gravityDBfile}"}"
+  fi
+
+  output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <<<"${resyncGravity}"; } 2>&1)
+  status="$?"
+
+  if [[ "${status}" -ne 0 ]]; then
+    echo -e "\\n  ${CROSS} Unable to take over list changes made while gravity was running\\n"
+    echo -e "  ${CROSS} ${output}\\n"
+  fi
+}
+
 # Copy data from old to new database file and swap them
 gravity_swap_databases() {
+  gravity_resync_lists
+
   str="Swapping databases"
   echo -ne "  ${INFO} ${str}..."
 
@@ -136,7 +163,8 @@ gravity_swap_databases() {
   status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to clean current database for backup\\n  ${output}"
+    echo -e "\\n  ${CROSS} Unable to clean current database for backup\\n"
+    echo -e "  ${CROSS} ${output}\\n"
   else
     # Check if the backup directory exists
     if [ ! -d "${gravityBCKdir}" ]; then
@@ -156,7 +184,7 @@ gravity_swap_databases() {
   mv "${gravityTEMPfile}" "${gravityDBfile}"
   echo -e "${OVER}  ${TICK} ${str}"
 
-  if $oldAvail; then
+  if ${oldAvail}; then
     echo -e "  ${TICK} The old database remains available"
   fi
 }
@@ -167,89 +195,60 @@ update_gravity_timestamp() {
   status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to update gravity timestamp in database ${gravityTEMPfile}\\n  ${output}"
-    return 1
+    echo -e "\\n  ${CROSS} Unable to update gravity timestamp in database ${gravityTEMPfile}\\n"
+    echo -e "  ${CROSS} ${output}\\n"
+    gravity_Cleanup "error"
   fi
   return 0
 }
 
-# Import domains from file and store them in the specified database table
-database_table_from_file() {
-  # Define locals
-  local table src backup_path backup_file tmpFile list_type
-  table="${1}"
-  src="${2}"
-  backup_path="${piholeDir}/migration_backup"
-  backup_file="${backup_path}/$(basename "${2}")"
-  # Create a temporary file. We don't use '--suffix' here because not all
-  # implementations of mktemp support it, e.g. on Alpine
-  tmpFile="$(mktemp -p "${GRAVITY_TMPDIR}")"
-  mv "${tmpFile}" "${tmpFile%.*}.gravity"
-  tmpFile="${tmpFile%.*}.gravity"
+database_adlist_table_from_array() {
 
-  local timestamp
-  timestamp="$(date --utc +'%s')"
-
-  local rowid
-  declare -i rowid
-  rowid=1
-
-  # Special handling for domains to be imported into the common domainlist table
-  if [[ "${table}" == "whitelist" ]]; then
-    list_type="0"
-    table="domainlist"
-  elif [[ "${table}" == "blacklist" ]]; then
-    list_type="1"
-    table="domainlist"
-  elif [[ "${table}" == "regex" ]]; then
-    list_type="3"
-    table="domainlist"
-  fi
-
-  # Get MAX(id) from domainlist when INSERTing into this table
-  if [[ "${table}" == "domainlist" ]]; then
-    rowid="$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "SELECT MAX(id) FROM domainlist;")"
-    if [[ -z "${rowid}" ]]; then
-      rowid=0
+    # Check if the gravity database exists
+    if [[ ! -f "${gravityDBfile}" ]]; then
+        echo -e "  ${CROSS} Gravity database ${gravityDBfile} does not exist"
+        gravity_Cleanup "error"
     fi
-    rowid+=1
-  fi
 
-  # Loop over all domains in ${src} file
-  # Read file line by line
-  grep -v '^ *#' <"${src}" | while IFS= read -r domain; do
-    # Only add non-empty lines
-    if [[ -n "${domain}" ]]; then
-      if [[ "${table}" == "adlist" ]]; then
-        # Adlist table format
-        echo "${rowid},\"${domain}\",1,${timestamp},${timestamp},\"Migrated from ${src}\",,0,0,0,0,0" >>"${tmpFile}"
-      else
-        # White-, black-, and regexlist table format
-        echo "${rowid},${list_type},\"${domain}\",1,${timestamp},${timestamp},\"Migrated from ${src}\"" >>"${tmpFile}"
-      fi
-      rowid+=1
-    fi
-  done
+    # Add adlists to gravity database
+    local tmpFile
+    local -a blocklists=("$@")
 
-  # Store domains in database table specified by ${table}
-  # Use printf as .mode and .import need to be on separate lines
-  # see https://unix.stackexchange.com/a/445615/83260
-  output=$({ printf ".timeout 30000\\n.mode csv\\n.import \"%s\" %s\\n" "${tmpFile}" "${table}" | pihole-FTL sqlite3 -ni "${gravityDBfile}"; } 2>&1)
-  status="$?"
+    # Create a temporary file with random filename with '.gravity' suffix.
+    # Note: '--suffix' requires GNU mktemp (coreutils), which is not pre-installed on Alpine, but it is installed as Pi-hole dependency.
+    tmpFile="$(mktemp -p "${GRAVITY_TMPDIR}" --suffix=".gravity")"
+
+    local timestamp
+    timestamp="$(date --utc +'%s')"
+
+    local rowid
+    declare -i rowid
+    rowid=1
+
+    # Loop over all URLs in the blocklists array
+    for url in "${blocklists[@]}"; do
+        # Only add non-empty URLs
+        if [[ -n "${url}" ]]; then
+            # Adlist table format
+            echo "${rowid},\"${url}\",1,${timestamp},${timestamp},\"Added during install\",,0,0,0,0,0" >>"${tmpFile}"
+            rowid+=1
+        fi
+    done
+
+    # Store domains in database adlist table
+    # Use printf as .mode and .import need to be on separate lines
+    # see https://unix.stackexchange.com/a/445615/83260
+    output=$({ printf ".timeout 30000\\n.mode csv\\n.import \"%s\" %s\\n" "${tmpFile}" "adlist" | pihole-FTL sqlite3 -ni "${gravityDBfile}"; } 2>&1)
+    status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to fill table ${table}${list_type} in database ${gravityDBfile}\\n  ${output}"
+    echo -e "\\n  ${CROSS} Unable to fill adlist table in database ${gravityDBfile}\\n"
+    echo -e "  ${CROSS} ${output}\\n"
     gravity_Cleanup "error"
   fi
 
-  # Move source file to backup directory, create directory if not existing
-  mkdir -p "${backup_path}"
-  mv "${src}" "${backup_file}" 2>/dev/null ||
-    echo -e "  ${CROSS} Unable to backup ${src} to ${backup_path}"
-
-  # Delete tmpFile
-  rm "${tmpFile}" >/dev/null 2>&1 ||
-    echo -e "  ${CROSS} Unable to remove ${tmpFile}"
+    # Delete tmpFile
+    rm -f "${tmpFile}" 2>/dev/null
 }
 
 # Check if a column with name ${2} exists in gravity table with name ${1}
@@ -273,7 +272,8 @@ database_adlist_number() {
   status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to update number of domains in adlist with ID ${1} in database ${gravityTEMPfile}\\n  ${output}"
+    echo -e "\\n  ${CROSS} Unable to update number of domains in adlist with ID ${1} in database ${gravityTEMPfile}\\n "
+    echo -e "  ${CROSS} ${output}\\n"
     gravity_Cleanup "error"
   fi
 }
@@ -289,47 +289,21 @@ database_adlist_status() {
   status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to update status of adlist with ID ${1} in database ${gravityTEMPfile}\\n  ${output}"
+    echo -e "\\n  ${CROSS} Unable to update status of adlist with ID ${1} in database ${gravityTEMPfile}\\n"
+    echo -e "  ${CROSS} ${output}\\n"
     gravity_Cleanup "error"
   fi
 }
 
-# Migrate pre-v5.0 list files to database-based Pi-hole versions
-migrate_to_database() {
+# Creates a fresh gravity database if not present and checks if an update is needed if it already exists
+create_or_update_database() {
   # Create database file only if not present
   if [ ! -e "${gravityDBfile}" ]; then
     # Create new database file - note that this will be created in version 1
     echo -e "  ${INFO} Creating new gravity database"
     if ! generate_gravity_database; then
       echo -e "   ${CROSS} Error creating new gravity database. Please contact support."
-      return 1
-    fi
-
-    # Check if gravity database needs to be updated
-    upgrade_gravityDB "${gravityDBfile}"
-
-    # Migrate list files to new database
-    if [ -e "${adListFile}" ]; then
-      # Store adlist domains in database
-      echo -e "  ${INFO} Migrating content of ${adListFile} into new database"
-      database_table_from_file "adlist" "${adListFile}"
-    fi
-    if [ -e "${blacklistFile}" ]; then
-      # Store blacklisted domains in database
-      echo -e "  ${INFO} Migrating content of ${blacklistFile} into new database"
-      database_table_from_file "blacklist" "${blacklistFile}"
-    fi
-    if [ -e "${whitelistFile}" ]; then
-      # Store whitelisted domains in database
-      echo -e "  ${INFO} Migrating content of ${whitelistFile} into new database"
-      database_table_from_file "whitelist" "${whitelistFile}"
-    fi
-    if [ -e "${regexFile}" ]; then
-      # Store regex domains in database
-      # Important note: We need to add the domains to the "regex" table
-      # as it will only later be renamed to "regex_blacklist"!
-      echo -e "  ${INFO} Migrating content of ${regexFile} into new database"
-      database_table_from_file "regex" "${regexFile}"
+      gravity_Cleanup "error"
     fi
   fi
 
@@ -365,7 +339,8 @@ gravity_CheckDNSResolutionAvailable() {
   done
 
   # DNS resolution is still unavailable after 120 seconds
-  return 1
+    echo -e "   ${CROSS} No DNS resolution available. Please contact support."
+    gravity_Cleanup "error"
 
 }
 
@@ -384,18 +359,29 @@ try_restore_backup () {
   # Check if a backup exists
   if [ -f "${filename}" ]; then
     echo -e "  ${INFO} Attempting to restore previous database from backup no. ${num}"
-    cp "${filename}" "${gravityDBfile}"
 
     # If the backup was successfully copied, prepare a new gravity database from
     # it
-    if [ -f "${gravityDBfile}" ]; then
+    if cp "${filename}" "${gravityDBfile}"; then
+      # The failed copy attempt may have left the temporary database empty,
+      # partially filled or missing, so start again from the schema
+      rm -f "${gravityTEMPfile}" >/dev/null 2>&1
+      output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <"${gravityDBschema}"; } 2>&1)
+      status="$?"
+      if [[ "${status}" -ne 0 ]]; then
+        echo -e "  ${CROSS} Unable to create new database ${gravityTEMPfile}"
+        echo -e "  ${CROSS} ${output}\\n"
+        return 1
+      fi
+
       output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <<<"${copyGravity}"; } 2>&1)
       status="$?"
 
-      # Error checking
+      # Error checking: try the next backup instead of giving up
       if [[ "${status}" -ne 0 ]]; then
-        echo -e "\\n  ${CROSS} Unable to copy data from ${gravityDBfile} to ${gravityTEMPfile}\\n  ${output}"
-        gravity_Cleanup "error"
+        echo -e "  ${CROSS} Unable to copy data from backup no. ${num} to ${gravityTEMPfile}"
+        echo -e "  ${CROSS} ${output}\\n"
+        return 1
       fi
 
       # Get the timestamp of the backup file in a human-readable format
@@ -410,6 +396,7 @@ try_restore_backup () {
       return 0
     else
       echo -e "  ${CROSS} Unable to restore backup no. ${num}"
+      return 1
     fi
   fi
 
@@ -431,12 +418,13 @@ gravity_DownloadBlocklists() {
   # Prepare new gravity database
   str="Preparing new gravity database"
   echo -ne "  ${INFO} ${str}..."
-  rm "${gravityTEMPfile}" >/dev/null 2>&1
+  rm -f "${gravityTEMPfile}" >/dev/null 2>&1
   output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <"${gravityDBschema}"; } 2>&1)
   status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to create new database ${gravityTEMPfile}\\n  ${output}"
+    echo -e "\\n  ${CROSS} Unable to create new database ${gravityTEMPfile}\\n"
+    echo -e "  ${CROSS} ${output}\\n"
     gravity_Cleanup "error"
   else
     echo -e "${OVER}  ${TICK} ${str}"
@@ -448,15 +436,18 @@ gravity_DownloadBlocklists() {
   # Gravity copying SQL script
   copyGravity="$(cat "${gravityDBcopy}")"
   if [[ "${gravityDBfile}" != "${gravityDBfile_default}" ]]; then
-    # Replace default gravity script location by custom location
-    copyGravity="${copyGravity//"${gravityDBfile_default}"/"${gravityDBfile}"}"
+    # Replace default gravity script location by custom location, doubling
+    # single quotes so the path stays one SQL string literal
+    local gravityDBfile_sql=${gravityDBfile//"'"/"''"}
+    copyGravity="${copyGravity//"${gravityDBfile_default}"/"${gravityDBfile_sql}"}"
   fi
 
   output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <<<"${copyGravity}"; } 2>&1)
   status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to copy data from ${gravityDBfile} to ${gravityTEMPfile}\\n  ${output}"
+    echo -e "\\n  ${CROSS} Unable to copy data from ${gravityDBfile} to ${gravityTEMPfile}\\n"
+    echo -e "  ${CROSS} ${output}\\n"
 
     # Try to attempt a backup restore
     success=false
@@ -469,10 +460,11 @@ gravity_DownloadBlocklists() {
       done
     fi
 
-    # If none of the attempts worked, return 1
+    # If none of the attempts worked, exit
     if [[ "${success}" == false ]]; then
-      pihole-FTL sqlite3 "${gravityTEMPfile}" "INSERT OR REPLACE INTO info (property,value) values ('gravity_restored','failed');"
-      return 1
+        pihole-FTL sqlite3 "${gravityTEMPfile}" "INSERT OR REPLACE INTO info (property,value) values ('gravity_restored','failed');"
+        echo -e "   ${CROSS} Unable to create gravity database. Please try again later. If the problem persists, please contact support."
+        gravity_Cleanup "error"
     fi
 
     echo -e "  ${TICK} ${str}"
@@ -489,9 +481,14 @@ gravity_DownloadBlocklists() {
   # Parse source domains from $sources
   mapfile -t sourceDomains <<<"$(
     # Logic: Split by folder/port
-    awk -F '[/:]' '{
-      # Remove URL protocol & optional username:password@
-      gsub(/(.*:\/\/|.*:.*@)/, "", $0)
+    awk -F '[/:?#]' '{
+      # Remove URL protocol
+      gsub(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "", $0)
+
+      # Remove optional credentials "username:password@", but keep other "@" characters,
+      # if present (see https://github.com/pi-hole/pi-hole/issues/6685)
+      gsub(/^[^\/?#@]*@/, "", $0)
+
       if(length($1)>0){print $1}
       else {print "local"}
     }' <<<"$(printf '%s\n' "${sources[@]}")" 2>/dev/null
@@ -527,10 +524,10 @@ gravity_DownloadBlocklists() {
 
   # Loop through $sources and download each one
   for ((i = 0; i < "${#sources[@]}"; i++)); do
-    url="${sources[$i]}"
-    domain="${sourceDomains[$i]}"
-    id="${sourceIDs[$i]}"
-    if [[ "${sourceTypes[$i]}" -eq "0" ]]; then
+    url="${sources[${i}]}"
+    domain="${sourceDomains[${i}]}"
+    id="${sourceIDs[${i}]}"
+    if [[ "${sourceTypes[${i}]}" -eq "0" ]]; then
       # Gravity list
       str="blocklist"
       adlist_type="gravity"
@@ -574,7 +571,7 @@ gravity_DownloadBlocklists() {
     if [[ "${check_url}" =~ ${regex} ]]; then
       echo -e "  ${CROSS} Invalid Target"
     else
-      timeit gravity_DownloadBlocklistFromUrl "${url}" "${sourceIDs[$i]}" "${saveLocation}" "${compression}" "${adlist_type}" "${domain}"
+      timeit gravity_DownloadBlocklistFromUrl "${url}" "${sourceIDs[${i}]}" "${saveLocation}" "${compression}" "${adlist_type}" "${domain}"
     fi
     echo ""
   done
@@ -609,20 +606,19 @@ compareLists() {
 # Download specified URL and perform checks on HTTP status and file content
 gravity_DownloadBlocklistFromUrl() {
   local url="${1}" adlistID="${2}" saveLocation="${3}" compression="${4}" gravity_type="${5}" domain="${6}"
-  local listCurlBuffer str httpCode success="" ip customUpstreamResolver=""
-  local file_path permissions ip_addr port blocked=false download=true
+  local listCurlBuffer str curlVersion curlOutput httpCode curlErrorMsg="" curlExitCode="" curlOutputFormat=""
+  local success="" ip customUpstreamResolver="" file_path ip_addr port blocked=false download=true
   # modifiedOptions is an array to store all the options used to check if the adlist has been changed upstream
   local modifiedOptions=()
 
   # Create temp file to store content on disk instead of RAM
-  # We don't use '--suffix' here because not all implementations of mktemp support it, e.g. on Alpine
-  listCurlBuffer="$(mktemp -p "${GRAVITY_TMPDIR}")"
-  mv "${listCurlBuffer}" "${listCurlBuffer%.*}.phgpb"
-  listCurlBuffer="${listCurlBuffer%.*}.phgpb"
+  # Create a temporary file with random filename with '.phgpb' suffix.
+  # Note: '--suffix' requires GNU mktemp (coreutils), which is not pre-installed on Alpine, but it is installed as Pi-hole dependency.
+  listCurlBuffer=$(mktemp -p "${GRAVITY_TMPDIR}" --suffix=".phgpb")
 
   # For all remote files, we try to determine if the file has changed to skip
   # downloading them whenever possible.
-  if [[ $url != "file"* ]]; then
+  if [[ ${url} != "file"* ]]; then
     # Use the HTTP ETag header to determine if the file has changed if supported
     # by curl. Using ETags is supported by raw.githubusercontent.com URLs.
     if [[ "${etag_support}" == true ]]; then
@@ -658,7 +654,7 @@ gravity_DownloadBlocklistFromUrl() {
   blocked=false
   # Check if this domain is blocked by Pi-hole but only if the domain is not a
   # local file or empty
-  if [[ $url != "file"* ]] && [[ -n "${domain}" ]]; then
+  if [[ ${url} != "file"* ]] && [[ -n "${domain}" ]]; then
     case $(getFTLConfigValue dns.blocking.mode) in
     "IP-NODATA-AAAA" | "IP")
       # Get IP address of this domain
@@ -719,78 +715,121 @@ gravity_DownloadBlocklistFromUrl() {
     fi
   fi
 
-  # If we are going to "download" a local file, we first check if the target
-  # file has a+r permission. We explicitly check for all+read because we want
-  # to make sure that the file is readable by everyone and not just the user
-  # running the script.
-  if [[ $url == "file://"* ]]; then
-    # Get the file path
-    file_path=$(echo "${url}" | cut -d'/' -f3-)
+  # If we "download" a local file (file://), verify read access before using it.
+  # When invoked as root gravity drops down to the 'pihole' user, matching FTL's
+  # runtime user and its file access. The target must resolve to a regular file
+  # and be readable by the evaluated user.
+  if [[ "${url}" == "file:/"* ]]; then
+    # Strip the scheme and an empty authority: file:///path and file:/path both give /path
+    file_path="${url#file:}"
+    file_path="${file_path#//}"
     # Check if the file exists and is a regular file (i.e. not a socket, fifo, tty, block). Might still be a symlink.
-    if [[ ! -f $file_path ]]; then
-      # Output that the file does not exist
-      echo -e "${OVER}  ${CROSS} ${file_path} does not exist"
-      download=false
-    else
-      # Check if the file or a file referenced by the symlink has a+r permissions
-      permissions=$(stat -L -c "%a" "${file_path}")
-      if [[ $permissions == *4 || $permissions == *5 || $permissions == *6 || $permissions == *7 ]]; then
-        # Output that we are using the local file
-        echo -e "${OVER}  ${INFO} Using local file ${file_path}"
-      else
-        # Output that the file does not have the correct permissions
-        echo -e "${OVER}  ${CROSS} Cannot read file (file needs to have a+r permission)"
+    if [[ ! -f ${file_path} ]]; then
+        # Output that the file does not exist
+        echo -e "${OVER}  ${CROSS} ${file_path} does not exist"
         download=false
-      fi
+    else
+        if [[ -r "${file_path}" ]]; then
+            # Output that we are using the local file
+            echo -e "${OVER}  ${INFO} Using local file ${file_path}"
+        else
+            # Output that the file is not readable by the current user
+            echo -e "${OVER}  ${CROSS} Cannot read file (current user '$(id -un)' lacks read permission)"
+            download=false
+        fi
     fi
   fi
 
   # Check for allowed protocols
-  if [[ $url != "http"* && ${url} != "https"* && ${url} != "file"* && ${url} != "ftp"* && ${url} != "ftps"* && ${url} != "sftp"* ]]; then
+  if [[ ${url} != "http"* && ${url} != "https"* && ${url} != "file"* && ${url} != "ftp"* && ${url} != "ftps"* && ${url} != "sftp"* ]]; then
     echo -e "${OVER}  ${CROSS} ${str} Invalid protocol specified. Ignoring list."
     echo -e "      Ensure your URL starts with a valid protocol like http:// , https:// or file:// ."
     download=false
   fi
 
   if [[ "${download}" == true ]]; then
-    httpCode=$(curl --connect-timeout ${curl_connect_timeout} -s -L ${compression:+${compression}} ${customUpstreamResolver:+${customUpstreamResolver}} "${modifiedOptions[@]}" -w "%{http_code}" "${url}" -o "${listCurlBuffer}" 2>/dev/null)
-  fi
+    # Define the generic error message
+    curlOutputFormat='%{http_code};No message available. Non supported curl version.'
 
-  case $url in
-  # Did we "download" a local file?
-  "file"*)
-    if [[ -s "${listCurlBuffer}" ]]; then
-      echo -e "${OVER}  ${TICK} ${str} Retrieval successful"
-      success=true
-    else
-      echo -e "${OVER}  ${CROSS} ${str} Retrieval failed / empty list"
+    # Get the current installed curl version.
+    curlVersion=$(curl --version | awk '{print $2;exit}')
+
+    # Check if the installed curl version supports the "-w %{errormsg}" option.
+    # The minimum curl version supporting this option is 7.75.0.
+    # (https://github.com/pi-hole/pi-hole/pull/6605#discussion_r3112153347)
+    #
+    # We use "awk" to compare versions by subtracting 7.75 from the version number.
+    # If the result is greater than or equal to zero, the option is supported.
+    # (see https://github.com/pi-hole/pi-hole/issues/6615)
+    #
+    # Notes:
+    # - Use parameter expansion to get only Major and Minor version parts (containing only one dot).
+    # - The comparison result will be true or false. We use it as exit code.
+    # - awk considers "true=1". We negate the comparison to exit with "0" when a desired version is found.
+    if echo "${curlVersion%.*}" | awk '{exit !($1 - 7.75 >= 0)}'; then
+        # Use the error message returned by curl
+        curlOutputFormat='%{http_code};%{errormsg}'
     fi
-    ;;
-  # Did we "download" a remote file?
-  *)
-    # Determine "Status:" output based on HTTP response
-    case "${httpCode}" in
-    "200")
-      echo -e "${OVER}  ${TICK} ${str} Retrieval successful"
-      success=true
+
+    # This command will output the HTTP code and an error message, if available.
+    # Error messages are suppressed by "-s" option.
+    # By default curl returns exitcode=0 even an HTTP code happens (403, 404, 500, etc). To fix
+    # this, we use the "--fail" option to force curl to return a non-zero exit code.
+    # If curl version is older than 7.75.0, curl can't generate the errormsg output. In this case,
+    # a generic message is returned.
+    if [[ ${url} == "file"* ]]; then
+      # Read local files as the user whose access was checked above, curl would
+      # resolve the URL path on its own and possibly open a different file
+      if [[ -n "${file_path}" ]]; then
+        # Gravity runs as a non-root user, so a plain cat is sufficient.
+        cat -- "${file_path}" >"${listCurlBuffer}"
+      fi
+    else
+      curlOutput=$(curl --connect-timeout ${curl_connect_timeout} -s --fail -L ${compression:+${compression}} ${customUpstreamResolver:+${customUpstreamResolver}} "${modifiedOptions[@]}" -w "${curlOutputFormat}" "${url}" -o "${listCurlBuffer}")
+      curlExitCode="$?"
+    fi
+
+
+    # Retrieve http_code and errormsg values, returned by curl command
+    IFS=";" read -r httpCode curlErrorMsg <<<"${curlOutput}"
+
+    case ${url} in
+    # Did we "download" a local file?
+    "file"*)
+      if [[ -s "${listCurlBuffer}" ]]; then
+        echo -e "${OVER}  ${TICK} ${str} Retrieval successful"
+        success=true
+      else
+        echo -e "${OVER}  ${CROSS} ${str} Retrieval failed / empty list"
+      fi
       ;;
-    "304")
-      echo -e "${OVER}  ${TICK} ${str} No changes detected"
-      success=true
+    # Did we "download" a remote file?
+    *)
+      # Use the exit code to determine if curl was successful or not.
+      # Use HTTP code only to select the correct error message.
+      if [[ "${curlExitCode}" == "0" ]]; then
+        case "${httpCode}" in
+          "200") echo -e "${OVER}  ${TICK} ${str} Retrieval successful" ;;
+          "304") echo -e "${OVER}  ${TICK} ${str} No changes detected"  ;;
+          *) echo -e "${OVER}  ${TICK} ${str} Success (http_code=${COL_CYAN}${httpCode}${COL_NC})"  ;;
+        esac
+        success=true
+      else
+        case "${httpCode}" in
+          "403") echo -e "${OVER}  ${CROSS} ${str} Forbidden" ;;
+          "404") echo -e "${OVER}  ${CROSS} ${str} Not found" ;;
+          "408") echo -e "${OVER}  ${CROSS} ${str} Time-out" ;;
+          "451") echo -e "${OVER}  ${CROSS} ${str} Unavailable For Legal Reasons" ;;
+          "500") echo -e "${OVER}  ${CROSS} ${str} Internal Server Error" ;;
+          "504") echo -e "${OVER}  ${CROSS} ${str} Connection Timed Out (Gateway)" ;;
+          "521") echo -e "${OVER}  ${CROSS} ${str} Web Server Is Down (Cloudflare)" ;;
+          "522") echo -e "${OVER}  ${CROSS} ${str} Connection Timed Out (Cloudflare)" ;;
+          *) echo -e "${OVER}  ${CROSS} ${str} Retrieval failed (exit_code=${COL_CYAN}${curlExitCode}${COL_NC} Msg: ${COL_CYAN}${curlErrorMsg}${COL_NC})" ;;
+        esac
+      fi
       ;;
-    "000") echo -e "${OVER}  ${CROSS} ${str} Connection Refused" ;;
-    "403") echo -e "${OVER}  ${CROSS} ${str} Forbidden" ;;
-    "404") echo -e "${OVER}  ${CROSS} ${str} Not found" ;;
-    "408") echo -e "${OVER}  ${CROSS} ${str} Time-out" ;;
-    "451") echo -e "${OVER}  ${CROSS} ${str} Unavailable For Legal Reasons" ;;
-    "500") echo -e "${OVER}  ${CROSS} ${str} Internal Server Error" ;;
-    "504") echo -e "${OVER}  ${CROSS} ${str} Connection Timed Out (Gateway)" ;;
-    "521") echo -e "${OVER}  ${CROSS} ${str} Web Server Is Down (Cloudflare)" ;;
-    "522") echo -e "${OVER}  ${CROSS} ${str} Connection Timed Out (Cloudflare)" ;;
-    *) echo -e "${OVER}  ${CROSS} ${str} ${url} (${httpCode})" ;;
     esac
-    ;;
-  esac
+  fi
 
   local done="false"
   # Determine if the blocklist was downloaded and saved correctly
@@ -799,7 +838,7 @@ gravity_DownloadBlocklistFromUrl() {
       # Set list status to "unchanged/cached"
       database_adlist_status "${adlistID}" "2"
       # Add domains to database table file
-      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}"
+      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}" "${url}"
       done="true"
     # Check if $listCurlBuffer is a non-zero length file
     elif [[ -s "${listCurlBuffer}" ]]; then
@@ -809,8 +848,12 @@ gravity_DownloadBlocklistFromUrl() {
       fix_owner_permissions "${saveLocation}"
       # Compare lists if they are identical
       compareLists "${adlistID}" "${saveLocation}"
+      # Set permissions for the *.etag file
+      if [[ -f "${saveLocation}.etag" ]]; then
+          fix_owner_permissions "${saveLocation}.etag"
+      fi
       # Add domains to database table file
-      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}"
+      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}" "${url}"
       done="true"
     else
       # Fall back to previously cached list if $listCurlBuffer is empty
@@ -826,7 +869,7 @@ gravity_DownloadBlocklistFromUrl() {
       # Set list status to "download-failed/cached"
       database_adlist_status "${adlistID}" "3"
       # Add domains to database table file
-      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}"
+      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}" "${url}"
     else
       echo -e "  ${CROSS} List download failed: ${COL_RED}no cached list available${COL_NC}"
       # Manually reset these two numbers because we do not call parseList here
@@ -842,11 +885,11 @@ gravity_Table_Count() {
   local str="${2}"
   local num
   num="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT COUNT(*) FROM ${table};")"
-  if [[ "${table}" == "gravity" ]]; then
+  if [[ "${table}" == "gravity" || "${table}" == "antigravity" ]]; then
     local unique
     unique="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT COUNT(*) FROM (SELECT DISTINCT domain FROM ${table});")"
     echo -e "  ${INFO} Number of ${str}: ${num} (${COL_BOLD}${unique} unique domains${COL_NC})"
-    pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "INSERT OR REPLACE INTO info (property,value) VALUES ('gravity_count',${unique});"
+    pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "INSERT OR REPLACE INTO info (property,value) VALUES ('${table}_count',${unique});"
   else
     echo -e "  ${INFO} Number of ${str}: ${num}"
   fi
@@ -856,11 +899,14 @@ gravity_Table_Count() {
 gravity_ShowCount() {
   # Here we use the table "gravity" instead of the view "vw_gravity" for speed.
   # It's safe to replace it here, because right after a gravity run both will show the exactly same number of domains.
+  echo ""
   gravity_Table_Count "gravity" "gravity domains"
+  gravity_Table_Count "antigravity" "antigravity domains"
   gravity_Table_Count "domainlist WHERE type = 1 AND enabled = 1" "exact denied domains"
   gravity_Table_Count "domainlist WHERE type = 3 AND enabled = 1" "regex denied filters"
   gravity_Table_Count "domainlist WHERE type = 0 AND enabled = 1" "exact allowed domains"
   gravity_Table_Count "domainlist WHERE type = 2 AND enabled = 1" "regex allowed filters"
+  echo ""
 }
 
 # Trap Ctrl-C
@@ -876,24 +922,26 @@ gravity_Cleanup() {
   echo -ne "  ${INFO} ${str}..."
 
   # Delete tmp content generated by Gravity
-  rm "${piholeDir}"/pihole.*.txt 2>/dev/null
-  rm "${piholeDir}"/*.tmp 2>/dev/null
+  rm -f "${piholeDir}"/pihole.*.txt 2>/dev/null
+  rm -f "${piholeDir}"/*.tmp 2>/dev/null
   # listCurlBuffer location
-  rm "${GRAVITY_TMPDIR}"/*.phgpb 2>/dev/null
-  # invalid_domains location
-  rm "${GRAVITY_TMPDIR}"/*.ph-non-domains 2>/dev/null
+  rm -f "${GRAVITY_TMPDIR}"/*.phgpb 2>/dev/null
+  # list to database parsing location
+  rm -f "${GRAVITY_TMPDIR}"/*.gravity 2>/dev/null
 
   # Ensure this function only runs when gravity_DownloadBlocklists() has completed
   if [[ "${DownloadBlocklists_done:-}" == true ]]; then
     # Remove any unused .domains/.etag/.sha files
     for file in "${listsCacheDir}"/*."${domainsExtension}"; do
       # If list is not in active array, then remove it and all associated files
-      if [[ ! "${activeDomains[*]}" == *"${file}"* ]]; then
+      if [[ "${activeDomains[*]}" != *"${file}"* ]]; then
         rm -f "${file}"* 2>/dev/null ||
           echo -e "  ${CROSS} Failed to remove ${file##*/}"
       fi
     done
   fi
+  # Delete the temporary gravity database if it still exists (e.g. in case of early exit due to error or user abort)
+  rm -f "${gravityTEMPfile}" 2>/dev/null
 
   echo -e "${OVER}  ${TICK} ${str}"
 
@@ -908,6 +956,8 @@ database_recovery() {
   local result
   local str="Checking integrity of existing gravity database (this can take a while)"
   local option="${1}"
+  local recoverySQL="${gravityDBfile}.recovery.sql"
+  trap 'rm -f "${recoverySQL}"' RETURN
   echo -ne "  ${INFO} ${str}..."
   result="$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "PRAGMA integrity_check" 2>&1)"
 
@@ -936,17 +986,26 @@ database_recovery() {
   echo -ne "  ${INFO} ${str}..."
   # We have to remove any possibly existing recovery database or this will fail
   rm -f "${gravityDBfile}.recovered" >/dev/null 2>&1
-  if result="$(pihole-FTL sqlite3 -ni "${gravityDBfile}" ".recover" | pihole-FTL sqlite3 -ni "${gravityDBfile}.recovered" 2>&1)"; then
-    echo -e "${OVER}  ${TICK} ${str} - success"
-    mv "${gravityDBfile}" "${gravityDBfile}.old"
-    mv "${gravityDBfile}.recovered" "${gravityDBfile}"
-    echo -ne " ${INFO} ${gravityDBfile} has been recovered"
-    echo -ne " ${INFO} The old ${gravityDBfile} has been moved to ${gravityDBfile}.old"
+  # Stage .recover output to a temp file so each command's exit status can
+  # be checked independently. Piping would hide a failing .recover because
+  # bash reports the RHS exit status for the whole pipe.
+  if pihole-FTL sqlite3 -ni "${gravityDBfile}" ".recover" > "${recoverySQL}"; then
+    if result="$(pihole-FTL sqlite3 -ni "${gravityDBfile}.recovered" < "${recoverySQL}" 2>&1)"; then
+      echo -e "${OVER}  ${TICK} ${str} - success"
+      mv "${gravityDBfile}" "${gravityDBfile}.old"
+      mv "${gravityDBfile}.recovered" "${gravityDBfile}"
+      echo -ne " ${INFO} ${gravityDBfile} has been recovered"
+      echo -ne " ${INFO} The old ${gravityDBfile} has been moved to ${gravityDBfile}.old"
+    else
+      echo -e "${OVER}  ${CROSS} ${str} - the following errors happened:"
+      while IFS= read -r line; do echo "  - ${line}"; done <<<"${result}"
+      echo -e "  ${CROSS} Recovery failed. Try \"pihole -g -r recreate\" instead."
+      gravity_Cleanup "error"
+    fi
   else
-    echo -e "${OVER}  ${CROSS} ${str} - the following errors happened:"
-    while IFS= read -r line; do echo "  - ${line}"; done <<<"${result}"
+    echo -e "${OVER}  ${CROSS} ${str} - .recover command failed"
     echo -e "  ${CROSS} Recovery failed. Try \"pihole -g -r recreate\" instead."
-    exit 1
+    gravity_Cleanup "error"
   fi
   echo ""
 }
@@ -958,11 +1017,13 @@ gravity_optimize() {
     # query planning choices
     local str="Optimizing database"
     echo -ne "  ${INFO} ${str}..."
-    output=$( { pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "PRAGMA analysis_limit=0; ANALYZE" 2>&1; } 2>&1 )
+    # A sample of 1000 rows per index records the same statistics as reading all of them
+    output=$( { pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "PRAGMA analysis_limit=1000; ANALYZE" 2>&1; } 2>&1 )
     status="$?"
 
     if [[ "${status}" -ne 0 ]]; then
-        echo -e "\\n  ${CROSS} Unable to optimize database ${gravityTEMPfile}\\n  ${output}"
+        echo -e "\\n  ${CROSS} Unable to optimize database ${gravityTEMPfile}\\n"
+        echo -e "  ${CROSS} ${output}\\n"
         gravity_Cleanup "error"
     else
         echo -e "${OVER}  ${TICK} ${str}"
@@ -999,7 +1060,7 @@ timeit(){
   ret=$?
 
   if [[ "${timed:-}" != true ]]; then
-    return $ret
+    return ${ret}
   fi
 
   # Capture the end time
@@ -1011,7 +1072,7 @@ timeit(){
   # Display the elapsed time
   printf "  %b--> took %d.%03d seconds%b\n" "${COL_BLUE}" $((elapsed_time / 1000)) $((elapsed_time % 1000)) "${COL_NC}"
 
-  return $ret
+  return ${ret}
 }
 
 migrate_to_listsCache_dir() {
@@ -1025,23 +1086,41 @@ migrate_to_listsCache_dir() {
   echo -ne "  ${INFO} ${str}..."
   mkdir -p "${listsCacheDir}" && chown pihole:pihole "${listsCacheDir}"
 
-  # Move the old files to the new directory
+  local migrated=false
+
+  # Move the old (pre v6) files to the new directory
   if mv "${piholeDir}"/list.* "${listsCacheDir}/" 2>/dev/null; then
+    migrated=true
+    # Update the list's paths in the corresponding .sha1 files to the new location
+    sed -i "s|${piholeDir}/|${listsCacheDir}/|g" "${listsCacheDir}"/*.sha1 2>/dev/null
+  fi
+
+  # The cache directory used to live in ${piholeDir}, but follows gravity.db now.
+  # If gravity.db is outside of ${piholeDir}, move the existing cache over
+  local oldListsCacheDir="${piholeDir}/listsCache"
+  if [[ "${oldListsCacheDir}" != "${listsCacheDir}" && -d "${oldListsCacheDir}" ]]; then
+    if mv "${oldListsCacheDir}"/* "${listsCacheDir}/" 2>/dev/null; then
+      migrated=true
+      # The paths in the .sha1 files still point into the old cache directory
+      sed -i "s|${oldListsCacheDir}/|${listsCacheDir}/|g" "${listsCacheDir}"/*.sha1 2>/dev/null
+    fi
+    # Remove the old directory, this only succeeds if it is empty
+    rmdir "${oldListsCacheDir}" 2>/dev/null
+  fi
+
+  if [[ "${migrated}" == true ]]; then
     echo -e "${OVER}  ${TICK} ${str}"
   else
     echo -e "${OVER}  ${CROSS} ${str}"
   fi
-
-  # Update the list's paths in the corresponding .sha1 files to the new location
-  sed -i "s|${piholeDir}/|${listsCacheDir}/|g" "${listsCacheDir}"/*.sha1 2>/dev/null
 }
 
 helpFunc() {
   echo "Usage: pihole -g
-Update domains from blocklists specified in adlists.list
+Update domains from adlists
 
 Options:
-  -f, --force          Force the download of all specified blocklists
+  -f, --force          Force the download of all specified adlists
   -t, --timeit         Time the gravity update process
   -h, --help           Show this help dialog"
   exit 0
@@ -1068,13 +1147,36 @@ Available options:
 
   pihole -g -r recreate       Create a new gravity database file from scratch.
                               This will remove your existing gravity database
-                              and create a new file from scratch. If you still
-                              have the migration backup created when migrating
-                              to Pi-hole v5.0, Pi-hole will import these files."
+                              and create a new file from scratch."
     exit 0
     ;;
   esac
 }
+
+# Make sure only one gravity run works on the database at a time. Concurrent runs
+# (e.g. the weekly cron job and a custom cron job or a manual "pihole -g") share
+# the same temporary database file and swap gravity.db under each other, which
+# can leave the new database without group assignments.
+# A second run exits right away instead of waiting, like the API does for
+# concurrent gravity runs. The lock is released automatically when this script exits.
+gravity_lock() {
+  local lockfile="${gravityDIR}/gravity.lock"
+
+  if ! exec {gravity_lock_fd}>>"${lockfile}"; then
+    echo -e "  ${CROSS} Unable to open lock file ${lockfile}"
+    exit 1
+  fi
+
+  if ! flock -n "${gravity_lock_fd}"; then
+    echo -e "  ${CROSS} Another gravity run is in progress, not starting a second one"
+    exit 1
+  fi
+}
+
+case "${1:-}" in
+  "-h" | "--help") ;;
+  *) gravity_lock ;;
+esac
 
 for var in "$@"; do
   case "${var}" in
@@ -1083,62 +1185,59 @@ for var in "$@"; do
   "-r" | "--repair") repairSelector "$3" ;;
   "-u" | "--upgrade")
     upgrade_gravityDB "${gravityDBfile}"
-    exit 0
-    ;;
+    exit 0 ;;
+  "-n" | "--newdb")
+    create_or_update_database
+    exit 0 ;;
+  "-a" | "--addadlist")
+    shift  # Remove the --addadlist flag
+    database_adlist_table_from_array "$@"
+    exit 0 ;;
   "-h" | "--help") helpFunc ;;
   esac
 done
 
 # Check if DNS is available, no need to do any database manipulation if we're not able to download adlists
-if ! timeit gravity_CheckDNSResolutionAvailable; then
-  echo -e "   ${CROSS} No DNS resolution available. Please contact support."
-  exit 1
-fi
+timeit gravity_CheckDNSResolutionAvailable
 
 # Remove OLD (backup) gravity file, if it exists
 if [[ -f "${gravityOLDfile}" ]]; then
-  rm "${gravityOLDfile}"
+  rm -f "${gravityOLDfile}"
 fi
 
 # Trap Ctrl-C
 gravity_Trap
 
 if [[ "${recreate_database:-}" == true ]]; then
-  str="Recreating gravity database from migration backup"
+  str="Recreating gravity database from scratch"
   echo -ne "${INFO} ${str}..."
-  rm "${gravityDBfile}"
-  pushd "${piholeDir}" >/dev/null || exit
-  cp migration_backup/* .
-  popd >/dev/null || exit
+  rm -f "${gravityDBfile}"
   echo -e "${OVER}  ${TICK} ${str}"
 fi
 
 if [[ "${recover_database:-}" == true ]]; then
-  timeit database_recovery "$4"
+  timeit database_recovery "$4" || exit 1
 fi
 
 # Migrate scattered list files to the new cache directory
 migrate_to_listsCache_dir
 
-# Move possibly existing legacy files to the gravity database
-if ! timeit migrate_to_database; then
-  echo -e "   ${CROSS} Unable to migrate to database. Please contact support."
-  exit 1
+# Create or update gravity database
+if ! timeit create_or_update_database; then
+  echo -e "   ${CROSS} Unable to create/update gravity database. Please contact support."
+  gravity_Cleanup "error"
 fi
 
 if [[ "${forceDelete:-}" == true ]]; then
   str="Deleting existing list cache"
   echo -ne "  ${INFO} ${str}..."
 
-  rm "${listsCacheDir}/list.*" 2>/dev/null || true
+  rm -f "${listsCacheDir}"/list.* 2>/dev/null || true
   echo -e "${OVER}  ${TICK} ${str}"
 fi
 
 # Gravity downloads blocklists next
-if ! gravity_DownloadBlocklists; then
-  echo -e "   ${CROSS} Unable to create gravity database. Please try again later. If the problem persists, please contact support."
-  exit 1
-fi
+gravity_DownloadBlocklists
 
 # Update gravity timestamp
 update_gravity_timestamp
@@ -1147,7 +1246,8 @@ update_gravity_timestamp
 fix_owner_permissions "${gravityTEMPfile}"
 
 # Build the tree
-timeit gravity_build_tree
+timeit gravity_build_tree gravity
+timeit gravity_build_tree antigravity
 
 # Compute numbers to be displayed (do this after building the tree to get the
 # numbers quickly from the tree instead of having to scan the whole database)
@@ -1160,7 +1260,7 @@ timeit gravity_optimize
 # IMPORTANT: Swapping the databases must be the last step before the cleanup
 if ! timeit gravity_swap_databases; then
   echo -e "   ${CROSS} Unable to create database. Please contact support."
-  exit 1
+  gravity_Cleanup "error"
 fi
 
 timeit gravity_Cleanup

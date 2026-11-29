@@ -30,15 +30,10 @@ source "${PI_HOLE_SCRIPT_DIR}/utils.sh"
 source "${PI_HOLE_SCRIPT_DIR}/api.sh"
 
 versionsfile="${PI_HOLE_CONFIG_DIR}/versions"
-if [ -f "${versionsfile}" ]; then
-    # Only source versionsfile if the file exits
-    # fixes a warning during installation where versionsfile does not exist yet
-    # but gravity calls `pihole -status` and thereby sourcing the file
-    # shellcheck source=/dev/null
-    source "${versionsfile}"
-fi
+# Load version variables without executing file content as shell code.
+# loadVersionFile() only assigns known keys with validated values.
+loadVersionFile "${versionsfile}"
 
-# TODO: We can probably remove the reliance on this function too, just tell people to pihole-FTL --config webserver.api.password "password"
 SetWebPassword() {
     if [ -n "$2" ] ; then
         readonly PASSWORD="$2"
@@ -93,15 +88,6 @@ debugFunc() {
 
 flushFunc() {
   "${PI_HOLE_SCRIPT_DIR}"/piholeLogFlush.sh "$@"
-  exit 0
-}
-
-# Deprecated function, should be removed in the future
-# use networkFlush instead
-arpFunc() {
-  shift
-  echo -e "  ${INFO} The 'arpflush' command is deprecated, use 'networkflush' instead"
-  "${PI_HOLE_SCRIPT_DIR}"/piholeNetworkFlush.sh "$@"
   exit 0
 }
 
@@ -161,11 +147,8 @@ versionFunc() {
 }
 
 reloadDNS() {
-  local svcOption svc str output status pid icon FTL_PID_FILE sigrtmin
+  local svcOption svc str output status pid icon sigrtmin
   svcOption="${1:-reload}"
-
-  # get the current path to the pihole-FTL.pid
-  FTL_PID_FILE="$(getFTLConfigValue files.pid)"
 
   # Determine if we should reload or restart
   if [[ "${svcOption}" =~ "reload-lists" ]]; then
@@ -174,7 +157,7 @@ reloadDNS() {
     # Note 2: We cannot use killall here as it does
     #         not know about real-time signals
 
-    pid="$(getFTLPID ${FTL_PID_FILE})"
+    pid="$(getFTLPID)"
     if [[ "${pid}" -eq "-1" ]]; then
       svc="true"
       str="FTL is not running"
@@ -190,7 +173,7 @@ reloadDNS() {
   elif [[ "${svcOption}" =~ "reload" ]]; then
     # Reloading of the DNS cache has been requested
     # Note: This will NOT re-read any *.conf files
-    pid="$(getFTLPID ${FTL_PID_FILE})"
+    pid="$(getFTLPID)"
     if [[ "${pid}" -eq "-1" ]]; then
       svc="true"
       str="FTL is not running"
@@ -348,11 +331,9 @@ analyze_ports() {
 
 statusFunc() {
     # Determine if there is pihole-FTL service is listening
-    local pid port ftl_pid_file block_status
+    local pid port block_status
 
-    ftl_pid_file="$(getFTLConfigValue files.pid)"
-
-    pid="$(getFTLPID ${ftl_pid_file})"
+    pid="$(getFTLPID)"
 
     if [[ "${pid}" -eq "-1" ]]; then
         case "${1}" in
@@ -575,7 +556,6 @@ case "${1}" in
   "setpassword"                   ) need_root=true;;
   "checkout"                      ) need_root=true;;
   "updatechecker"                 ) need_root=true;;
-  "arpflush"                      ) need_root=true;; # Deprecated, use networkflush instead
   "networkflush"                  ) need_root=true;;
   "-t" | "tail"                   ) need_root=true;;
   *                               ) helpFunc;;
@@ -610,7 +590,6 @@ case "${1}" in
   "setpassword"                   ) SetWebPassword "$@";;
   "checkout"                      ) piholeCheckoutFunc "$@";;
   "updatechecker"                 ) shift; updateCheckFunc "$@";;
-  "arpflush"                      ) arpFunc "$@";; # Deprecated, use networkflush instead
   "networkflush"                  ) networkFlush "$@";;
   "-t" | "tail"                   ) tailFunc "$2";;
   *                               ) helpFunc;;
