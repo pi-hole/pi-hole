@@ -719,7 +719,7 @@ gravity_DownloadBlocklistFromUrl() {
         echo -e "  ${CROSS} ${str} Unable to resolve ${domain} using DNS server ${upstream}"
         download=false
       else
-        if [[ $(echo "${url}" | awk -F '://' '{print $1}') = "https" ]]; then
+        if [[ "${url}" == "https://"* ]]; then
           port=443
         else
           port=80
