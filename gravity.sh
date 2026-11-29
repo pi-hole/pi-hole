@@ -37,17 +37,12 @@ PIHOLE_COMMAND="/usr/local/bin/${basename}"
 
 piholeDir="/etc/${basename}"
 
-# Legacy (pre v5.0) list file locations
-whitelistFile="${piholeDir}/whitelist.txt"
-blacklistFile="${piholeDir}/blacklist.txt"
-regexFile="${piholeDir}/regex.list"
-adListFile="${piholeDir}/adlists.list"
-
 piholeGitDir="/etc/.pihole"
 GRAVITYDB=$(getFTLConfigValue files.gravity)
 GRAVITY_TMPDIR=$(getFTLConfigValue files.gravity_tmp)
 gravityDBschema="${piholeGitDir}/advanced/Templates/gravity.db.sql"
 gravityDBcopy="${piholeGitDir}/advanced/Templates/gravity_copy.sql"
+gravityDBresync="${piholeGitDir}/advanced/Templates/gravity_resync.sql"
 
 domainsExtension="domains"
 curl_connect_timeout=10
@@ -123,8 +118,28 @@ rotate_gravity_backup() {
   done
 }
 
+# Take over the list changes made while gravity was running, keeping what this run
+# found out about each list
+gravity_resync_lists() {
+  local resyncGravity
+  resyncGravity="$(cat "${gravityDBresync}")"
+  if [[ "${gravityDBfile}" != "${gravityDBfile_default}" ]]; then
+    resyncGravity="${resyncGravity//"${gravityDBfile_default}"/"${gravityDBfile}"}"
+  fi
+
+  output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <<<"${resyncGravity}"; } 2>&1)
+  status="$?"
+
+  if [[ "${status}" -ne 0 ]]; then
+    echo -e "\\n  ${CROSS} Unable to take over list changes made while gravity was running\\n"
+    echo -e "  ${CROSS} ${output}\\n"
+  fi
+}
+
 # Copy data from old to new database file and swap them
 gravity_swap_databases() {
+  gravity_resync_lists
+
   str="Swapping databases"
   echo -ne "  ${INFO} ${str}..."
 
@@ -189,82 +204,53 @@ update_gravity_timestamp() {
   return 0
 }
 
-# Import domains from file and store them in the specified database table
-database_table_from_file() {
-  # Define locals
-  local table src backup_path backup_file tmpFile list_type
-  table="${1}"
-  src="${2}"
-  backup_path="${piholeDir}/migration_backup"
-  backup_file="${backup_path}/$(basename "${2}")"
-  # Create a temporary file with random filename with '.gravity' suffix.
-  # Note: '--suffix' requires GNU mktemp (coreutils), which is not pre-installed on Alpine, but it is installed as Pi-hole dependency.
-  tmpFile="$(mktemp -p "${GRAVITY_TMPDIR}" --suffix=".gravity")"
+database_adlist_table_from_array() {
 
-  local timestamp
-  timestamp="$(date --utc +'%s')"
-
-  local rowid
-  declare -i rowid
-  rowid=1
-
-  # Special handling for domains to be imported into the common domainlist table
-  if [[ "${table}" == "whitelist" ]]; then
-    list_type="0"
-    table="domainlist"
-  elif [[ "${table}" == "blacklist" ]]; then
-    list_type="1"
-    table="domainlist"
-  elif [[ "${table}" == "regex" ]]; then
-    list_type="3"
-    table="domainlist"
-  fi
-
-  # Get MAX(id) from domainlist when INSERTing into this table
-  if [[ "${table}" == "domainlist" ]]; then
-    rowid="$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "SELECT MAX(id) FROM domainlist;")"
-    if [[ -z "${rowid}" ]]; then
-      rowid=0
+    # Check if the gravity database exists
+    if [[ ! -f "${gravityDBfile}" ]]; then
+        echo -e "  ${CROSS} Gravity database ${gravityDBfile} does not exist"
+        gravity_Cleanup "error"
     fi
-    rowid+=1
-  fi
 
-  # Loop over all domains in ${src} file
-  # Read file line by line
-  grep -v '^ *#' <"${src}" | while IFS= read -r domain; do
-    # Only add non-empty lines
-    if [[ -n "${domain}" ]]; then
-      if [[ "${table}" == "adlist" ]]; then
-        # Adlist table format
-        echo "${rowid},\"${domain}\",1,${timestamp},${timestamp},\"Migrated from ${src}\",,0,0,0,0,0" >>"${tmpFile}"
-      else
-        # White-, black-, and regexlist table format
-        echo "${rowid},${list_type},\"${domain}\",1,${timestamp},${timestamp},\"Migrated from ${src}\"" >>"${tmpFile}"
-      fi
-      rowid+=1
-    fi
-  done
+    # Add adlists to gravity database
+    local tmpFile
+    local -a blocklists=("$@")
 
-  # Store domains in database table specified by ${table}
-  # Use printf as .mode and .import need to be on separate lines
-  # see https://unix.stackexchange.com/a/445615/83260
-  output=$({ printf ".timeout 30000\\n.mode csv\\n.import \"%s\" %s\\n" "${tmpFile}" "${table}" | pihole-FTL sqlite3 -ni "${gravityDBfile}"; } 2>&1)
-  status="$?"
+    # Create a temporary file with random filename with '.gravity' suffix.
+    # Note: '--suffix' requires GNU mktemp (coreutils), which is not pre-installed on Alpine, but it is installed as Pi-hole dependency.
+    tmpFile="$(mktemp -p "${GRAVITY_TMPDIR}" --suffix=".gravity")"
+
+    local timestamp
+    timestamp="$(date --utc +'%s')"
+
+    local rowid
+    declare -i rowid
+    rowid=1
+
+    # Loop over all URLs in the blocklists array
+    for url in "${blocklists[@]}"; do
+        # Only add non-empty URLs
+        if [[ -n "${url}" ]]; then
+            # Adlist table format
+            echo "${rowid},\"${url}\",1,${timestamp},${timestamp},\"Added during install\",,0,0,0,0,0" >>"${tmpFile}"
+            rowid+=1
+        fi
+    done
+
+    # Store domains in database adlist table
+    # Use printf as .mode and .import need to be on separate lines
+    # see https://unix.stackexchange.com/a/445615/83260
+    output=$({ printf ".timeout 30000\\n.mode csv\\n.import \"%s\" %s\\n" "${tmpFile}" "adlist" | pihole-FTL sqlite3 -ni "${gravityDBfile}"; } 2>&1)
+    status="$?"
 
   if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to fill table ${table}${list_type} in database ${gravityDBfile}\\n"
+    echo -e "\\n  ${CROSS} Unable to fill adlist table in database ${gravityDBfile}\\n"
     echo -e "  ${CROSS} ${output}\\n"
     gravity_Cleanup "error"
   fi
 
-  # Move source file to backup directory, create directory if not existing
-  mkdir -p "${backup_path}"
-  mv "${src}" "${backup_file}" 2>/dev/null ||
-    echo -e "  ${CROSS} Unable to backup ${src} to ${backup_path}"
-
-  # Delete tmpFile
-  rm -f "${tmpFile}" >/dev/null 2>&1 ||
-    echo -e "  ${CROSS} Unable to remove ${tmpFile}"
+    # Delete tmpFile
+    rm -f "${tmpFile}" 2>/dev/null
 }
 
 # Check if a column with name ${2} exists in gravity table with name ${1}
@@ -311,8 +297,8 @@ database_adlist_status() {
   fi
 }
 
-# Migrate pre-v5.0 list files to database-based Pi-hole versions
-migrate_to_database() {
+# Creates a fresh gravity database if not present and checks if an update is needed if it already exists
+create_or_update_database() {
   # Create database file only if not present
   if [ ! -e "${gravityDBfile}" ]; then
     # Create new database file - note that this will be created in version 1
@@ -320,33 +306,6 @@ migrate_to_database() {
     if ! generate_gravity_database; then
       echo -e "   ${CROSS} Error creating new gravity database. Please contact support."
       gravity_Cleanup "error"
-    fi
-
-    # Check if gravity database needs to be updated
-    upgrade_gravityDB "${gravityDBfile}"
-
-    # Migrate list files to new database
-    if [ -e "${adListFile}" ]; then
-      # Store adlist domains in database
-      echo -e "  ${INFO} Migrating content of ${adListFile} into new database"
-      database_table_from_file "adlist" "${adListFile}"
-    fi
-    if [ -e "${blacklistFile}" ]; then
-      # Store blacklisted domains in database
-      echo -e "  ${INFO} Migrating content of ${blacklistFile} into new database"
-      database_table_from_file "blacklist" "${blacklistFile}"
-    fi
-    if [ -e "${whitelistFile}" ]; then
-      # Store whitelisted domains in database
-      echo -e "  ${INFO} Migrating content of ${whitelistFile} into new database"
-      database_table_from_file "whitelist" "${whitelistFile}"
-    fi
-    if [ -e "${regexFile}" ]; then
-      # Store regex domains in database
-      # Important note: We need to add the domains to the "regex" table
-      # as it will only later be renamed to "regex_blacklist"!
-      echo -e "  ${INFO} Migrating content of ${regexFile} into new database"
-      database_table_from_file "regex" "${regexFile}"
     fi
   fi
 
@@ -402,19 +361,29 @@ try_restore_backup () {
   # Check if a backup exists
   if [ -f "${filename}" ]; then
     echo -e "  ${INFO} Attempting to restore previous database from backup no. ${num}"
-    cp "${filename}" "${gravityDBfile}"
 
     # If the backup was successfully copied, prepare a new gravity database from
     # it
-    if [ -f "${gravityDBfile}" ]; then
+    if cp "${filename}" "${gravityDBfile}"; then
+      # The failed copy attempt may have left the temporary database empty,
+      # partially filled or missing, so start again from the schema
+      rm -f "${gravityTEMPfile}" >/dev/null 2>&1
+      output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <"${gravityDBschema}"; } 2>&1)
+      status="$?"
+      if [[ "${status}" -ne 0 ]]; then
+        echo -e "  ${CROSS} Unable to create new database ${gravityTEMPfile}"
+        echo -e "  ${CROSS} ${output}\\n"
+        return 1
+      fi
+
       output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <<<"${copyGravity}"; } 2>&1)
       status="$?"
 
-      # Error checking
+      # Error checking: try the next backup instead of giving up
       if [[ "${status}" -ne 0 ]]; then
-        echo -e "\\n  ${CROSS} Unable to copy data from ${gravityDBfile} to ${gravityTEMPfile}\\n"
+        echo -e "  ${CROSS} Unable to copy data from backup no. ${num} to ${gravityTEMPfile}"
         echo -e "  ${CROSS} ${output}\\n"
-        gravity_Cleanup "error"
+        return 1
       fi
 
       # Get the timestamp of the backup file in a human-readable format
@@ -429,6 +398,7 @@ try_restore_backup () {
       return 0
     else
       echo -e "  ${CROSS} Unable to restore backup no. ${num}"
+      return 1
     fi
   fi
 
@@ -456,7 +426,7 @@ gravity_DownloadBlocklists() {
 
   if [[ "${status}" -ne 0 ]]; then
     echo -e "\\n  ${CROSS} Unable to create new database ${gravityTEMPfile}\\n"
-    echo -e " {CROSS} ${output}\\n"
+    echo -e "  ${CROSS} ${output}\\n"
     gravity_Cleanup "error"
   else
     echo -e "${OVER}  ${TICK} ${str}"
@@ -639,7 +609,9 @@ compareLists() {
 gravity_DownloadBlocklistFromUrl() {
   local url="${1}" adlistID="${2}" saveLocation="${3}" compression="${4}" gravity_type="${5}" domain="${6}"
   local listCurlBuffer etagTmpFile="" str curlVersion curlOutput httpCode curlErrorMsg="" curlExitCode="" curlOutputFormat=""
-  local success="" ip customUpstreamResolver="" file_path ip_addr port blocked=false download=true
+  local success="" ip dig_output file_path ip_addr port blocked=false download=true
+  # customUpstreamResolver is an array so the --resolve option is passed to curl as exactly two arguments
+  local customUpstreamResolver=()
   # modifiedOptions is an array to store all the options used to check if the adlist has been changed upstream
   local modifiedOptions=()
 
@@ -740,15 +712,26 @@ gravity_DownloadBlocklistFromUrl() {
       else
         printf -v port "%s" "${upstream#*#}"
       fi
-      ip=$(dig "@${ip_addr}" -p "${port}" +short "${domain}" | tail -1)
-      if [[ $(echo "${url}" | awk -F '://' '{print $1}') = "https" ]]; then
-        port=443
-      else
-        port=80
-      fi
       echo -e "${OVER}  ${CROSS} ${str} ${domain} is blocked by one of your lists. Using DNS server ${upstream} instead"
-      echo -ne "  ${INFO} ${str} Pending..."
-      customUpstreamResolver="--resolve ${domain}:${port}:${ip}"
+      # Do not pipe dig into another command: its exit status would be lost, and
+      # with +short dig prints errors such as ";; no servers could be reached" to stdout
+      ip=""
+      if dig_output=$(dig "@${ip_addr}" -p "${port}" +short "${domain}"); then
+        # The last line holds the address, earlier lines may be CNAMEs
+        ip="${dig_output##*$'\n'}"
+      fi
+      if [[ ! "${ip}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+        echo -e "  ${CROSS} ${str} Unable to resolve ${domain} using DNS server ${upstream}"
+        download=false
+      else
+        if [[ $(echo "${url}" | awk -F '://' '{print $1}') = "https" ]]; then
+          port=443
+        else
+          port=80
+        fi
+        echo -ne "  ${INFO} ${str} Pending..."
+        customUpstreamResolver=(--resolve "${domain}:${port}:${ip}")
+      fi
     fi
   fi
 
@@ -822,7 +805,7 @@ gravity_DownloadBlocklistFromUrl() {
         cat -- "${file_path}" >"${listCurlBuffer}"
       fi
     else
-      curlOutput=$(curl --connect-timeout ${curl_connect_timeout} -s --fail -L ${compression:+${compression}} ${customUpstreamResolver:+${customUpstreamResolver}} "${modifiedOptions[@]}" -w "${curlOutputFormat}" "${url}" -o "${listCurlBuffer}")
+      curlOutput=$(curl --connect-timeout ${curl_connect_timeout} -s --fail -L ${compression:+${compression}} "${customUpstreamResolver[@]}" "${modifiedOptions[@]}" -w "${curlOutputFormat}" "${url}" -o "${listCurlBuffer}")
       curlExitCode="$?"
     fi
 
@@ -1013,7 +996,8 @@ database_recovery() {
     str="Checking foreign keys of existing gravity database (this can take a while)"
     echo -ne "  ${INFO} ${str}..."
     unset result
-    result="$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "PRAGMA foreign_key_check" 2>&1)"
+    # Domains of a deleted list stay in gravity and antigravity until the next run
+    result="$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "SELECT * FROM pragma_foreign_key_check WHERE \"table\" NOT IN ('gravity','antigravity')" 2>&1)"
     if [[ -z ${result} ]]; then
       echo -e "${OVER}  ${TICK} ${str} - no errors found"
       if [[ "${option}" != "force" ]]; then
@@ -1163,10 +1147,10 @@ migrate_to_listsCache_dir() {
 
 helpFunc() {
   echo "Usage: pihole -g
-Update domains from blocklists specified in adlists.list
+Update domains from adlists
 
 Options:
-  -f, --force          Force the download of all specified blocklists
+  -f, --force          Force the download of all specified adlists
   -t, --timeit         Time the gravity update process
   -h, --help           Show this help dialog"
   exit 0
@@ -1193,13 +1177,36 @@ Available options:
 
   pihole -g -r recreate       Create a new gravity database file from scratch.
                               This will remove your existing gravity database
-                              and create a new file from scratch. If you still
-                              have the migration backup created when migrating
-                              to Pi-hole v5.0, Pi-hole will import these files."
+                              and create a new file from scratch."
     exit 0
     ;;
   esac
 }
+
+# Make sure only one gravity run works on the database at a time. Concurrent runs
+# (e.g. the weekly cron job and a custom cron job or a manual "pihole -g") share
+# the same temporary database file and swap gravity.db under each other, which
+# can leave the new database without group assignments.
+# A second run exits right away instead of waiting, like the API does for
+# concurrent gravity runs. The lock is released automatically when this script exits.
+gravity_lock() {
+  local lockfile="${gravityDIR}/gravity.lock"
+
+  if ! exec {gravity_lock_fd}>>"${lockfile}"; then
+    echo -e "  ${CROSS} Unable to open lock file ${lockfile}"
+    exit 1
+  fi
+
+  if ! flock -n "${gravity_lock_fd}"; then
+    echo -e "  ${CROSS} Another gravity run is in progress, not starting a second one"
+    exit 1
+  fi
+}
+
+case "${1:-}" in
+  "-h" | "--help") ;;
+  *) gravity_lock ;;
+esac
 
 for var in "$@"; do
   case "${var}" in
@@ -1208,8 +1215,14 @@ for var in "$@"; do
   "-r" | "--repair") repairSelector "$3" ;;
   "-u" | "--upgrade")
     upgrade_gravityDB "${gravityDBfile}"
-    exit 0
-    ;;
+    exit 0 ;;
+  "-n" | "--newdb")
+    create_or_update_database
+    exit 0 ;;
+  "-a" | "--addadlist")
+    shift  # Remove the --addadlist flag
+    database_adlist_table_from_array "$@"
+    exit 0 ;;
   "-h" | "--help") helpFunc ;;
   esac
 done
@@ -1226,12 +1239,9 @@ fi
 gravity_Trap
 
 if [[ "${recreate_database:-}" == true ]]; then
-  str="Recreating gravity database from migration backup"
+  str="Recreating gravity database from scratch"
   echo -ne "${INFO} ${str}..."
   rm -f "${gravityDBfile}"
-  pushd "${piholeDir}" >/dev/null || exit
-  cp migration_backup/* .
-  popd >/dev/null || exit
   echo -e "${OVER}  ${TICK} ${str}"
 fi
 
@@ -1242,9 +1252,9 @@ fi
 # Migrate scattered list files to the new cache directory
 migrate_to_listsCache_dir
 
-# Move possibly existing legacy files to the gravity database
-if ! timeit migrate_to_database; then
-  echo -e "   ${CROSS} Unable to migrate to database. Please contact support."
+# Create or update gravity database
+if ! timeit create_or_update_database; then
+  echo -e "   ${CROSS} Unable to create/update gravity database. Please contact support."
   gravity_Cleanup "error"
 fi
 

@@ -72,15 +72,36 @@ teardown() {
     assert_line --partial "${TICK} Done."
 }
 
+@test "Recovery ignores the domains a deleted list leaves in gravity and antigravity" {
+    # FTL keeps them until the next gravity run rebuilds both tables
+    run bash -c "
+        pihole -g > /dev/null &&
+        pihole-FTL sqlite3 -ni /etc/pihole/gravity.db \"PRAGMA foreign_keys = OFF; INSERT INTO gravity (domain, adlist_id) VALUES ('orphan.example', 999); INSERT INTO antigravity (domain, adlist_id) VALUES ('orphan.example', 999);\" &&
+        pihole -g -r recover
+    "
+    assert_success
+    assert_line --partial "${TICK} Checking foreign keys of existing gravity database (this can take a while) - no errors found"
+}
+
+@test "Recovery still reports foreign key violations in other tables" {
+    run bash -c "
+        pihole -g > /dev/null &&
+        pihole-FTL sqlite3 -ni /etc/pihole/gravity.db \"PRAGMA foreign_keys = OFF; INSERT INTO domainlist_by_group (domainlist_id, group_id) VALUES (999, 0);\" &&
+        pihole -g -r recover
+    "
+    assert_line --partial "${CROSS} Checking foreign keys of existing gravity database (this can take a while) - errors found:"
+    assert_line --partial "  - domainlist_by_group|"
+}
+
 @test "Default adlist is successfully added to gravity database" {
     run bash -c '
-        echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
         pihole -g
     '
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${TICK} Status: Retrieval successful"
     assert_line --regexp "Parsed [[:digit:]]+ exact domains and [[:digit:]]+ ABP-style domains.*"
@@ -96,7 +117,6 @@ teardown() {
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    refute_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
     if [ "${curl_etag_support}" = true ]; then
@@ -127,13 +147,13 @@ teardown() {
     assert_line --partial "||subdomain.domain.tld^"
     assert_line --partial "strange..domain..com"
     run bash -c '
-        echo "file:///etc/pihole/localAdlist.txt" >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist "file:///etc/pihole/localAdlist.txt"
         pihole -g
     '
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Using local file /etc/pihole/localAdlist.txt"
     assert_line --partial "${TICK} Status: Retrieval successful"
@@ -147,13 +167,13 @@ teardown() {
 
 @test "Gravity fails to download invalid protocol" {
     run bash -c '
-        echo "dadfasdfsdafsf.com" >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist "dadfasdfsdafsf.com"
         pihole -g
     '
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${CROSS} Status: Invalid protocol specified. Ignoring list."
     assert_line --partial "Ensure your URL starts with a valid protocol like http:// , https:// or file:// ."
@@ -168,13 +188,13 @@ teardown() {
 
 @test "Gravity fails to download invalid target" {
     run bash -c "
-        echo '<script>alert(0)</script>' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist '<script>alert(0)</script>'
         pihole -g
     "
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: <script>alert(0)</script>"
     assert_line --partial "${CROSS} Invalid Target"
@@ -187,13 +207,13 @@ teardown() {
 
 @test "Gravity fails to download non-resolvable host" {
     run bash -c "
-        echo 'https://raw.githubusercontent.df' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'https://raw.githubusercontent.df'
         pihole -g
     "
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: https://raw.githubusercontent.df"
     if [ "${curl775}" = true ] || [ "${curl821}" = true ]; then
@@ -212,13 +232,13 @@ teardown() {
 
 @test "Gravity fails to download without host part in URL" {
     run bash -c "
-        echo 'http://' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'http://'
         pihole -g
     "
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: http://"
     assert_line --partial "${CROSS} Status: Retrieval failed (exit_code=3 Msg:"
@@ -232,13 +252,13 @@ teardown() {
 
 @test "Gravity fails to connect to non-existing host (URL)" {
     run bash -c "
-        echo 'http://localhost:81/list' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'http://localhost:81/list'
         pihole -g
     "
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: http://localhost:81/list"
     if [ "${curl821}" = true ]; then
@@ -259,13 +279,13 @@ teardown() {
 
 @test "Gravity fails to connect to non-existing host (IP)" {
     run bash -c "
-        echo 'http://10.0.0.1/list' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'http://10.0.0.1/list'
         pihole -g
     "
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: http://10.0.0.1/list"
     assert_line --partial "${CROSS} Status: Retrieval failed (exit_code=28 Msg:"
@@ -279,13 +299,13 @@ teardown() {
 
 @test "Gravity fails to connect to non-SSL host for HTTPS URL" {
     run bash -c "
-        echo 'https://localhost/list' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'https://localhost/list'
         pihole -g
     "
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: https://localhost/list"
     assert_line --partial "${CROSS} Status: Retrieval failed"
@@ -302,13 +322,13 @@ teardown() {
     assert_file_exists /etc/shadow
 
     run bash -c "
-        echo 'file:///etc/shadow' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'file:///etc/shadow'
         pihole -g
     "
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: file:///etc/shadow"
     assert_line --partial "${CROSS} Cannot read file (current user 'pihole' lacks read permission)"
@@ -325,13 +345,13 @@ teardown() {
     assert_file_exists /etc/shadow
 
     run bash -c "
-        echo 'file:/./etc/shadow' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'file:/./etc/shadow'
         pihole -g
     "
     assert_success
     assert_line --partial "${INFO} Creating new gravity database"
     refute_line --partial "${INFO} No source list found, or it is empty"
-    assert_line --partial "${INFO} Migrating content of /etc/pihole/adlists.list into new database"
 
     assert_line --partial "${INFO} Target: file:/./etc/shadow"
     assert_line --partial "${CROSS} Cannot read file (current user 'pihole' lacks read permission)"
@@ -352,7 +372,8 @@ teardown() {
         ln -s /lf/a/b /lf/l
         echo 'decoy.example.com' >/lf/etc/shadow
         chmod 644 /lf/etc/shadow
-        echo 'file:///lf/l/../../etc/shadow' >/etc/pihole/adlists.list
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'file:///lf/l/../../etc/shadow'
         pihole -g
     "
     assert_success
@@ -361,5 +382,131 @@ teardown() {
     assert_line --partial "${TICK} Parsed 1 exact domains and 0 ABP-style domains (blocking, ignored 0 non-domain entries)"
     refute_line --partial "Sample of non-domain entries:"
     assert_line --partial "${INFO} Number of gravity domains: 1 (1 unique domains)"
+    assert_line --partial "${TICK} Done."
+}
+
+@test "Gravity keeps list changes made while it runs" {
+    # The second run waits for the connect timeout of its download, the lists are changed meanwhile
+    run bash -c "
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'http://10.0.0.1/list'
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO domainlist (type, domain) VALUES (1, 'removed.during.gravity'); UPDATE adlist SET number = 42, status = 0;\"
+        pihole -g >/tmp/gravity.out 2>&1 &
+        for i in \$(seq 1 100); do grep -q 'Target: http://10.0.0.1/list' /tmp/gravity.out && break; sleep 0.1; done
+        pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO domainlist (type, domain) VALUES (1, 'added.during.gravity'); DELETE FROM domainlist WHERE domain = 'removed.during.gravity'; INSERT INTO [group] (name) VALUES ('added during gravity'); UPDATE adlist SET comment = 'changed during gravity';\"
+        wait
+        cat /tmp/gravity.out
+        rm -f /tmp/gravity.out
+    "
+    assert_success
+    assert_line --partial "${TICK} Done."
+    refute_line --partial "Unable to take over list changes"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM domainlist JOIN domainlist_by_group ON domainlist_id = id;"
+    assert_output "added.during.gravity"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT name FROM [group] WHERE id > 0;"
+    assert_output "added during gravity"
+
+    # The comment is taken over, number and status are what this run found
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT comment, number, status FROM adlist;"
+    assert_output "changed during gravity|0|4"
+}
+
+@test "Gravity does not start while another gravity run holds the lock" {
+    # Hold the lock on another file descriptor, like a concurrent gravity run would
+    run bash -c "
+        touch /etc/pihole/gravity.lock
+        chown pihole:pihole /etc/pihole/gravity.lock
+        (
+            flock -n 9 || exit 99
+            pihole -g
+        ) 9>>/etc/pihole/gravity.lock
+    "
+    assert_failure 1
+    assert_line --partial "${CROSS} Another gravity run is in progress, not starting a second one"
+    refute_line --partial "Neutrino emissions detected"
+    assert_file_not_exists /etc/pihole/gravity.db
+
+    # The lock is released once the other run is gone
+    run bash -c "
+        pihole -g
+    "
+    assert_success
+    assert_line --partial "${TICK} Done."
+}
+
+@test "Gravity restores the database from a backup if copying the old data fails" {
+    # Create a client with a custom group, keep it in backup no. 1, then break the current database
+    run bash -c "
+        rm -rf /etc/pihole/gravity_backups
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO [group] (name) VALUES ('restore test'); INSERT INTO client (ip) VALUES ('10.1.2.3'); INSERT INTO client_by_group (client_id, group_id) SELECT c.id, g.id FROM client c, [group] g WHERE c.ip = '10.1.2.3' AND g.name = 'restore test';\"
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db 'DROP TABLE client_by_group;'
+        pihole -g
+    "
+    assert_success
+    assert_line --partial "${CROSS} Unable to copy data from /etc/pihole/gravity.db to /etc/pihole/gravity.db_temp"
+    assert_line --partial "${INFO} Attempting to restore previous database from backup no. 1"
+    assert_line --partial "${TICK} Successfully restored from backup (/etc/pihole/gravity_backups/gravity.db.1 at"
+    assert_line --partial "${TICK} Done."
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT g.name FROM client_by_group cg JOIN client c ON c.id = cg.client_id JOIN [group] g ON g.id = cg.group_id WHERE c.ip = '10.1.2.3' AND g.id > 0;"
+    assert_output "restore test"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT value FROM info WHERE property = 'gravity_restored';"
+    refute_output "failed"
+    assert_output --regexp "^[0-9]{4}-[0-9]{2}-[0-9]{2} "
+}
+
+@test "Gravity tries the next backup if restoring a backup fails" {
+    # Keep the client in backups no. 1 and no. 2, then break the current database and backup no. 1
+    run bash -c "
+        rm -rf /etc/pihole/gravity_backups
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO [group] (name) VALUES ('restore test'); INSERT INTO client (ip) VALUES ('10.1.2.3'); INSERT INTO client_by_group (client_id, group_id) SELECT c.id, g.id FROM client c, [group] g WHERE c.ip = '10.1.2.3' AND g.name = 'restore test';\"
+        pihole -g >/dev/null
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db 'DROP TABLE client_by_group;'
+        pihole-FTL sqlite3 /etc/pihole/gravity_backups/gravity.db.1 'DROP TABLE client_by_group;'
+        pihole -g
+    "
+    assert_success
+    assert_line --partial "${CROSS} Unable to copy data from /etc/pihole/gravity.db to /etc/pihole/gravity.db_temp"
+    assert_line --partial "${INFO} Attempting to restore previous database from backup no. 1"
+    assert_line --partial "${CROSS} Unable to copy data from backup no. 1 to /etc/pihole/gravity.db_temp"
+    assert_line --partial "${INFO} Attempting to restore previous database from backup no. 2"
+    assert_line --partial "${TICK} Successfully restored from backup (/etc/pihole/gravity_backups/gravity.db.2 at"
+    assert_line --partial "${TICK} Done."
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT g.name FROM client_by_group cg JOIN client c ON c.id = cg.client_id JOIN [group] g ON g.id = cg.group_id WHERE c.ip = '10.1.2.3' AND g.id > 0;"
+    assert_output "restore test"
+}
+
+@test "Gravity reports a failed upstream lookup for a blocked list domain" {
+    # A fake dig reports the list's domain as blocked (0.0.0.0) and fails the
+    # lookup through the upstream server the way the real dig does: error text
+    # on stdout and exit code 9
+    run bash -c "
+        mkdir -p /tmp/fakedig
+        printf '%s\n' '#!/bin/bash' \
+            'if [[ \"\$1\" == @* ]]; then echo \";; no servers could be reached\"; exit 9; fi' \
+            'echo 0.0.0.0' > /tmp/fakedig/dig
+        chmod 755 /tmp/fakedig /tmp/fakedig/dig
+        source /opt/pihole/utils.sh
+        setFTLConfigValue 'dns.upstreams' '[\"192.0.2.1\"]' > /dev/null
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'https://blocked.example.com/list.txt'
+        PATH=\"/tmp/fakedig:\${PATH}\" pihole -g
+    "
+    rm -rf /tmp/fakedig
+    assert_success
+    assert_line --partial "${CROSS} Status: blocked.example.com is blocked by one of your lists. Using DNS server 192.0.2.1 instead"
+    assert_line --partial "${CROSS} Status: Unable to resolve blocked.example.com using DNS server 192.0.2.1"
+    refute_line --partial "Retrieval failed"
+    refute_line --partial "curl:"
+    assert_line --partial "${CROSS} List download failed: no cached list available"
     assert_line --partial "${TICK} Done."
 }
