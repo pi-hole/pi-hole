@@ -132,10 +132,10 @@ checkout() {
 
         echo ""
         # Have the user choose the branch they want
-        if ! (for e in "${corebranches[@]}"; do [[ "$e" == "${2}" ]] && exit 0; done); then
+        if ! (for e in "${corebranches[@]}"; do [[ "${e}" == "${2}" ]] && exit 0; done); then
             echo -e "  ${INFO} Requested branch \"${COL_CYAN}${2}${COL_NC}\" is not available"
             echo -e "  ${INFO} Available branches for Core are:"
-            for e in "${corebranches[@]}"; do echo "      - $e"; done
+            for e in "${corebranches[@]}"; do echo "      - ${e}"; done
             exit 1
         fi
         checkout_pull_branch "${PI_HOLE_GIT_DIR}" "${2}"
@@ -159,10 +159,10 @@ checkout() {
 
         echo ""
         # Have the user choose the branch they want
-        if ! (for e in "${webbranches[@]}"; do [[ "$e" == "${2}" ]] && exit 0; done); then
+        if ! (for e in "${webbranches[@]}"; do [[ "${e}" == "${2}" ]] && exit 0; done); then
             echo -e "  ${INFO} Requested branch \"${COL_CYAN}${2}${COL_NC}\" is not available"
             echo -e "  ${INFO} Available branches for Web Admin are:"
-            for e in "${webbranches[@]}"; do echo "      - $e"; done
+            for e in "${webbranches[@]}"; do echo "      - ${e}"; done
             exit 1
         fi
         checkout_pull_branch "${webInterfaceDir}" "${2}"
@@ -184,11 +184,11 @@ checkout() {
             exit 1
         fi
 
-        for e in "${ftlbranches[@]}"; do [[ "$e" == "${2}" ]] && existing=true; done
+        for e in "${ftlbranches[@]}"; do [[ "${e}" == "${2}" ]] && existing=true; done
         if [[ "${existing}" == false ]]; then
             echo -e "  ${CROSS} Requested branch is not available\n"
             echo -e "  ${INFO} Available branches are:"
-            for e in "${ftlbranches[@]}"; do echo "      - $e"; done
+            for e in "${ftlbranches[@]}"; do echo "      - ${e}"; done
             exit 1
         fi
         echo -e "  ${TICK} Branch ${2} exists on GitHub"
@@ -197,7 +197,7 @@ checkout() {
 
         local download_status
         check_download_exists "${path}" && download_status=0 || download_status=$?
-        if [ $download_status -eq 0 ]; then
+        if [ ${download_status} -eq 0 ]; then
             echo "  ${TICK} Binary exists"
             set_ftl_branch "${2}"
             echo -e "  ${INFO} Switching to branch: ${COL_CYAN}${2}${COL_NC} from ${COL_CYAN}${oldbranch}${COL_NC}"
@@ -220,13 +220,13 @@ checkout() {
             # Update local and remote versions via updatechecker
             "${PI_HOLE_SCRIPT_DIR}"/updatecheck.sh
         else
-            if [ $download_status -eq 1 ]; then
+            if [ ${download_status} -eq 1 ]; then
                 # Binary for requested branch is not available, may still be
                 # int he process of being built or CI build job failed
                 printf "  %b Binary for requested branch is not available, please try again later.\\n" "${CROSS}"
                 printf "      If the issue persists, please contact Pi-hole Support and ask them to re-generate the binary.\\n"
                 exit 1
-            elif [ $download_status -eq 2 ]; then
+            elif [ ${download_status} -eq 2 ]; then
                 printf "  %b Unable to download from ftl.pi-hole.net. Please check your Internet connection and try again later.\\n" "${CROSS}"
                 exit 1
             else

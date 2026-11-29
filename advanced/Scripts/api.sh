@@ -306,7 +306,7 @@ secretRead() {
         fi
         if [ "${key}" = "$(printf '\177')" ] ; then
             # Backspace
-            if [ $charcount -gt 0 ] ; then
+            if [ ${charcount} -gt 0 ] ; then
                 charcount=$((charcount-1))
                 printf '\b \b'
                 password="${password%?}"

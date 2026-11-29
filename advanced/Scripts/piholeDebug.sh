@@ -472,7 +472,7 @@ disk_usage() {
 
     # only show those lines not containing a sensitive phrase
     for line in "${file_system[@]}"; do
-      if [[ ! $line =~ $hide ]]; then
+      if [[ ! ${line} =~ ${hide} ]]; then
         log_write "   ${line}"
       fi
     done
@@ -621,7 +621,7 @@ check_required_ports() {
                 gsub(/users:\(\("/,"",s)
                 gsub(/".*/,"",s)
                 print p, n, s
-            }' <<< "${ports_in_use[$i]}"
+            }' <<< "${ports_in_use[${i}]}"
         )"
 
         # Check if the right services are using the right ports
@@ -863,8 +863,8 @@ make_array_from_file() {
         log_write "   ${line//### CHANGED/${COL_RED}### CHANGED${COL_NC}}"
         ((i++))
         # if the limit of lines we want to see is exceeded do nothing
-        [[ -n ${limit} && $i -eq ${limit} ]] && break
-    done <<< "$processed"
+        [[ -n ${limit} && ${i} -eq ${limit} ]] && break
+    done <<< "${processed}"
 }
 
 parse_file() {
@@ -956,7 +956,7 @@ list_files_in_dir() {
         else
             # Then, parse the file's content into an array so each line can be analyzed if need be
             for i in "${!REQUIRED_FILES[@]}"; do
-                if [[ "${each_file}" == "${REQUIRED_FILES[$i]}" ]]; then
+                if [[ "${each_file}" == "${REQUIRED_FILES[${i}]}" ]]; then
                     # display the filename
                     log_write "\\n${COL_GREEN}$(ls -lhd "${each_file}")${COL_NC}"
                     # Check if the file we want to view has a limit (because sometimes we just need a little bit of info from the file, not the entire thing)
@@ -1052,7 +1052,7 @@ show_db_entries() {
         line=${line//--yes--/  yes  }
 
         # Use red for "deny" and green for "allow"
-        if [ "$title" = "Domainlist" ]; then
+        if [ "${title}" = "Domainlist" ]; then
             line=${line//regex-deny/${COL_RED}regex-deny${COL_NC}}
             line=${line//regex-allow/${COL_GREEN}regex-allow${COL_NC}}
             line=${line//exact-deny/${COL_RED}exact-deny${COL_NC}}
@@ -1060,7 +1060,7 @@ show_db_entries() {
         fi
 
         # Use red for "block" and green for "allow"
-        if [ "$title" = "Adlists" ]; then
+        if [ "${title}" = "Adlists" ]; then
             line=${line//-BLOCK-/${COL_RED} Block ${COL_NC}}
             line=${line//-ALLOW-/${COL_GREEN} Allow ${COL_NC}}
         fi
@@ -1188,7 +1188,8 @@ database_integrity_check(){
 
       log_write "${INFO} Checking foreign key constraints of ${database} ... (this can take several minutes)"
       unset result
-      result="$(as_pihole pihole-FTL sqlite3 -ni "${database}" -cmd ".headers on" -cmd ".mode column" "PRAGMA foreign_key_check" 2>&1 & spinner)"
+      # Domains of a deleted list stay in gravity and antigravity until the next run
+      result="$(as_pihole pihole-FTL sqlite3 -ni "${database}" -cmd ".headers on" -cmd ".mode column" "SELECT * FROM pragma_foreign_key_check WHERE \"table\" NOT IN ('gravity','antigravity')" 2>&1 & spinner)"
       if [[ -z ${result} ]]; then
         log_write "${TICK} No foreign key errors in ${database}"
       else
@@ -1227,7 +1228,7 @@ spinner(){
         # ensures cursor is visible again, in case of premature exit
         trap 'tput cnorm > /dev/tty' EXIT
 
-        while [ -d /proc/$_PID ]; do
+        while [ -d /proc/${_PID} ]; do
             _elapsed=$(( $(date +%s) - _start ))
             # use hours only if needed
             if [ "${_elapsed}" -lt 3600 ]; then
