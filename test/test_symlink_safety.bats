@@ -320,6 +320,40 @@ uninstall_fn() {
     rm -rf /opt/pihole-test-root
 }
 
+@test "uninstall.sh deletes the configured log files and their rotated copies, but nothing next to them" {
+    local logdir="/etc/pihole/log dir "
+    mkdir -p "${logdir}"
+    touch "${logdir}/FTL.log" "${logdir}/FTL.log.1" "${logdir}/FTL.log.2.gz" "${logdir}/FTL.logic" \
+        "${logdir}/pihole.log" "${logdir}/pihole.log.1" \
+        "${logdir}/webserver.log" "${logdir}/webserver.log.1" "${logdir}/unrelated.log"
+    chown -R pihole:pihole /etc/pihole
+
+    uninstall_fn "PIHOLE_DB=''; GRAVITY_DB=''; MACVENDOR_DB=''; FTL_LOG='${logdir}/FTL.log'; DNSMASQ_LOG='${logdir}/pihole.log'; WEBSERVER_LOG='${logdir}/webserver.log'; removeDatabases"
+    assert_success
+
+    # FTL.logic only starts like FTL.log, it is not a copy of it
+    assert_equal "$(ls -A "${logdir}" | tr '\n' ' ')" "FTL.logic unrelated.log "
+
+    rm -rf "${logdir}"
+}
+
+@test "uninstall.sh deletes the configured log files as the pihole user" {
+    setup_root_secret
+    # The configured path is a file that only root can delete, with a rotated copy
+    printf 'root:CANARY-SECRET:0:0\n' > /opt/pihole-test-root/secret.1
+    chmod 0644 /opt/pihole-test-root/secret.1
+
+    # rm fails for the root-owned files, so the status is not checked
+    uninstall_fn "PIHOLE_DB=''; GRAVITY_DB=''; MACVENDOR_DB=''; FTL_LOG=/opt/pihole-test-root/secret; DNSMASQ_LOG=''; WEBSERVER_LOG=''; removeDatabases"
+
+    run cat /opt/pihole-test-root/secret
+    assert_output "root:CANARY-SECRET:0:0"
+    run cat /opt/pihole-test-root/secret.1
+    assert_output "root:CANARY-SECRET:0:0"
+
+    rm -rf /opt/pihole-test-root
+}
+
 @test "move_old_dnsmasq_ftl_configs moves the v5 configs into a pihole-owned migration directory" {
     chown pihole:pihole /etc/pihole
     make_v5_dnsmasq_configs

@@ -115,6 +115,7 @@ SUITE_1=(
     test_list.bats
     test_symlink_safety.bats
     test_updatecheck.bats
+    test_update.bats
     test_logflush.bats
     test_tail.bats
 )
