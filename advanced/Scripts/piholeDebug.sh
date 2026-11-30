@@ -726,6 +726,10 @@ dig_at() {
     #          Removes everything after the interface name
     interfaces="$(ip link show | sed "/ master /d;/UP/!d;s/^[0-9]*: //g;s/@.*//g;s/: <.*//g;")"
 
+    # Read the DNS port once instead of launching pihole-FTL for every address
+    local dns_port
+    dns_port="$(get_ftl_conf_value "dns.port")"
+
     while IFS= read -r iface ; do
         # Get addresses of current interface
         # sed logic breakdown:
@@ -744,7 +748,7 @@ dig_at() {
                 fi
 
               # Check if Pi-hole can use itself to block a domain
-                if local_dig="$(dig +tries=1 +time=2 -"${protocol}" "${random_url}" @"${local_address}" "${record_type}" -p "$(get_ftl_conf_value "dns.port")")"; then
+                if local_dig="$(dig +tries=1 +time=2 -"${protocol}" "${random_url}" @"${local_address}" "${record_type}" -p "${dns_port}")"; then
                     # If it can, show success
                     if [[ "${local_dig}" == *"status: NOERROR"* ]]; then
                         local_dig="NOERROR"
