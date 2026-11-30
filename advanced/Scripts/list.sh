@@ -91,9 +91,10 @@ AddDomain() {
     num=$(echo "${data}" | jq '.processed.success | length')
     if [[ "${num}" -gt 0 ]] && [[ "${verbose}" == true ]]; then
         echo -e "  ${TICK} Added ${num} domain(s):"
-        for i in $(seq 0 $((num-1))); do
-            echo -e "    - ${COL_BLUE}$(echo "${data}" | jq --raw-output ".processed.success[${i}].item")${COL_NC}"
-        done
+        local item
+        while IFS= read -r item; do
+            echo -e "    - ${COL_BLUE}${item}${COL_NC}"
+        done < <(jq --raw-output '.processed.success[].item' <<< "${data}")
     fi
     # Display failed domain(s)
     # (they are listed in .processed.errors, use jq)
@@ -172,13 +173,16 @@ Displaylist() {
     num=$(echo "${data}" | jq '.domains | length')
     if [[ "${num}" -gt 0 ]]; then
         echo -e "  ${TICK} Found ${num} domain(s) in the ${kindId} ${typeId}list:"
-        for i in $(seq 0 $((num-1))); do
-            echo -e "    - ${COL_BLUE}$(echo "${data}" | jq --compact-output ".domains[${i}].domain")${COL_NC}"
-            echo -e "      Comment: $(echo "${data}" | jq --compact-output ".domains[${i}].comment")"
-            echo -e "      Groups: $(echo "${data}" | jq --compact-output ".domains[${i}].groups")"
-            echo -e "      Added: $(date -d @"$(echo "${data}" | jq --compact-output ".domains[${i}].date_added")")"
-            echo -e "      Last modified: $(date -d @"$(echo "${data}" | jq --compact-output ".domains[${i}].date_modified")")"
-        done
+        # Parse the JSON only once. Every field is JSON-encoded (tojson), so
+        # it cannot contain a raw tab or newline and is safe to split on tabs.
+        local domain comment groups added modified
+        while IFS=$'\t' read -r domain comment groups added modified; do
+            echo -e "    - ${COL_BLUE}${domain}${COL_NC}"
+            echo -e "      Comment: ${comment}"
+            echo -e "      Groups: ${groups}"
+            echo -e "      Added: $(date -d @"${added}")"
+            echo -e "      Last modified: $(date -d @"${modified}")"
+        done < <(jq --raw-output '.domains[] | [(.domain | tojson), (.comment | tojson), (.groups | tojson), (.date_added | tojson), (.date_modified | tojson)] | join("\t")' <<< "${data}")
     else
         echo -e "  ${INFO} No domains found in the ${kindId} ${typeId}list"
     fi
