@@ -113,6 +113,7 @@ SUITE_1=(
     test_utils.bats
     test_gravity.bats
     test_symlink_safety.bats
+    test_updatecheck.bats
     test_logflush.bats
     test_tail.bats
 )
