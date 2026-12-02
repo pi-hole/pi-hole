@@ -1,3 +1,5 @@
+# This file is managed by Pi-hole and is replaced on every update.
+# Put local changes in a drop-in instead: systemctl edit pihole-FTL
 [Unit]
 Description=Pi-hole FTL
 # This unit is supposed to indicate when network functionality is available, but it is only
@@ -21,6 +23,9 @@ User=pihole
 # file capabilities. It is inherited across execve(), so FTL (v6.7.1+) removes
 # CAP_CHOWN from its inheritable and ambient sets before it executes anything
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW CAP_NET_ADMIN CAP_SYS_NICE CAP_CHOWN CAP_SYS_TIME
+# No process of the service, including anything FTL executes, can ever hold
+# a capability outside the ambient set above
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW CAP_NET_ADMIN CAP_SYS_NICE CAP_CHOWN CAP_SYS_TIME
 
 # Run prestart with elevated permissions
 ExecStartPre=+/opt/pihole/pihole-FTL-prestart.sh
@@ -33,6 +38,66 @@ ExecStopPost=+/opt/pihole/pihole-FTL-poststop.sh
 # Use graceful shutdown with a reasonable timeout
 TimeoutStopSec=60s
 
+# Service hardening
+#
+# Give pihole-FTL no more privilege than it needs. Commands prefixed with "+"
+# (prestart and poststop) run without any of these restrictions.
+# Some settings restate a systemd default or overlap with another setting on
+# purpose, so that each protection holds on its own.
+# These settings apply to the service only, not to pihole-FTL run from a shell.
+
+# Privileges: no gaining privileges through setuid/setgid or file
+# capabilities, and no creating setuid/setgid files
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+
+# System calls: allow what a typical system service needs, plus the clock
+# calls the NTP client uses to set the system time. A denied call fails with
+# EPERM instead of killing FTL
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @clock
+SystemCallErrorNumber=EPERM
+
+# Sockets: DNS, DHCP, NTP and the web server need IPv4, IPv6 and Unix
+# sockets, plus netlink for interface and neighbour information
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+# FTL sets its priority with setpriority() (misc.nice), it needs no
+# realtime scheduling
+RestrictRealtime=yes
+LockPersonality=yes
+# No memory that is writable and executable at the same time
+MemoryDenyWriteExecute=yes
+
+# Kernel: no loading modules, no reading the kernel log, read-only /proc/sys
+# and /sys, read-only cgroup hierarchy
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+# Hostname: FTL keeps the hostname it sees when it starts.
+# Restart pihole-FTL after changing the system's hostname
+ProtectHostname=yes
+
+# Devices: only pseudo devices such as /dev/null and /dev/urandom, plus read
+# access to RTCs so FTL can set the hardware clock (ntp.sync.rtc.set).
+# Device paths do not accept wildcards, the char-rtc group matches every RTC
+DevicePolicy=closed
+DeviceAllow=char-rtc r
+
+# IPC and temporary files
+PrivateTmp=yes
+# Requires systemd 248, older versions ignore it with a warning
+PrivateIPC=yes
+# Remove IPC objects owned by the pihole user when the service stops
+RemoveIPC=yes
+# Default for system services, set explicitly
+KeyringMode=private
+
+# Files created at runtime get rw-r-----, as prestart sets them
+UMask=0027
+
 # Make /usr, /boot, /etc and possibly some more folders read-only...
 ProtectSystem=full
 # ... except /etc/pihole
@@ -43,6 +108,30 @@ ReadWriteDirectories=/etc/pihole
 # and the helper scripts live. Keep it read-only for the service so they cannot
 # be tampered with from within it. FTL only ever reads and executes from here.
 ReadOnlyPaths=/opt/pihole
+# /home stays readable so gravity can use local lists stored there
+ProtectHome=read-only
+
+# Not enabled, as each breaks a Pi-hole feature or is not available on all
+# supported distributions. Advanced users may add them in a drop-in:
+#
+# ProtectClock=yes
+#   Stops FTL setting the system clock and the RTC, which breaks the NTP
+#   client. Without the NTP client, @clock can also be removed from
+#   SystemCallFilter=
+# ProtectProc=invisible
+#   Hides other processes, so FTL can no longer detect another NTP client
+# ProtectHome=yes
+#   Breaks local lists stored under /home
+# ProtectSystem=strict
+#   Log files (files.log.*) and the web root (webserver.paths.*) can be
+#   anywhere, so this needs matching ReadWritePaths= for each installation.
+#   From systemd 263 it also makes /run read-only (248-262 wrongly leave it
+#   writable when settings such as ProtectKernelTunables= are used), so FTL
+#   cannot write its PID file and the pihole command cannot find FTL. Add
+#   ReadWritePaths=/run, not the PID file itself: that would make the file a
+#   mount point, which poststop then cannot remove
+# PrivateBPF=yes
+#   Requires systemd 258
 
 [Install]
 WantedBy=multi-user.target
