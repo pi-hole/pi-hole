@@ -205,6 +205,29 @@ teardown() {
     assert_line --partial "${TICK} Done."
 }
 
+@test "Gravity ignores a list whose type is not a number" {
+    rm -f /tmp/pwned
+    run bash -c "
+        echo 'valid.example.com' > /etc/pihole/numericTypeList.txt
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'file:///etc/pihole/numericTypeList.txt' 'file:///etc/pihole/textTypeList.txt'
+    "
+    assert_success
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "UPDATE adlist SET type = 'a[\$(touch /tmp/pwned)]' WHERE address = 'file:///etc/pihole/textTypeList.txt';"
+    assert_success
+
+    run bash -c "
+        pihole -g
+    "
+    assert_success
+    assert_file_not_exists /tmp/pwned
+    assert_line --partial "${CROSS} Invalid list ID or type, ignoring file:///etc/pihole/textTypeList.txt"
+    refute_line --partial "Target: file:///etc/pihole/textTypeList.txt"
+    assert_line --partial "${INFO} Target: file:///etc/pihole/numericTypeList.txt"
+    assert_line --partial "${INFO} Number of gravity domains: 1 (1 unique domains)"
+    assert_line --partial "${TICK} Done."
+}
+
 @test "Gravity fails to download non-resolvable host" {
     run bash -c "
         /opt/pihole/gravity.sh --newdb
