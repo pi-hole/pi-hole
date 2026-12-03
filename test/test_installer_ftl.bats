@@ -101,3 +101,118 @@ _test_ftl_arch() {
     '
     assert_output --partial "v"
 }
+
+# ---------------------------------------------------------------------------
+# Failures that must not be ignored
+# ---------------------------------------------------------------------------
+
+@test "FTLcheckUpdate reports an FTL branch that does not exist" {
+    echo "no-such-branch" > /etc/pihole/ftlbranch
+
+    # update.sh stops on status 2. Without it the check went on and reported an update.
+    run bash -c "
+        SKIP_INSTALL=true
+        source /opt/pihole/COL_TABLE
+        source /opt/pihole/basic-install.sh
+        set +e
+        check_download_exists() { return 1; }
+        FTLcheckUpdate pihole-FTL-amd64
+    "
+    assert_failure 2
+    assert_output --partial "Branch \"no-such-branch\" is not available."
+}
+
+@test "checkout_pull_branch fails when git pull fails" {
+    local repo="${BATS_TEST_TMPDIR}/repo"
+    git init -q "${repo}"
+    git -C "${repo}" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m init
+    git -C "${repo}" branch -m master
+
+    # git pull fails, every other git command works
+    mkdir -p "${BATS_TEST_TMPDIR}/shim"
+    cat > "${BATS_TEST_TMPDIR}/shim/git" <<SHIM
+#!/bin/sh
+if [ "\$1" = "pull" ]; then
+    echo "fatal: unable to pull" >&2
+    exit 1
+fi
+exec "$(command -v git)" "\$@"
+SHIM
+    chmod 755 "${BATS_TEST_TMPDIR}/shim/git"
+
+    run bash -c "
+        export PATH='${BATS_TEST_TMPDIR}/shim':\"\${PATH}\"
+        SKIP_INSTALL=true
+        source /opt/pihole/COL_TABLE
+        source /opt/pihole/basic-install.sh
+        set +e
+        checkout_pull_branch '${repo}' master
+    "
+    assert_failure 1
+}
+
+# A curl that fails like --fail does for an HTTP error, and writes an error page
+# when it is not asked to fail
+make_macvendor_curl() {
+    mkdir -p "${BATS_TEST_TMPDIR}/shim"
+    cat > "${BATS_TEST_TMPDIR}/shim/curl" <<'SHIM'
+#!/bin/sh
+out=""
+fail=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift ;;
+        --fail) fail=1 ;;
+    esac
+    shift
+done
+if [ "${CURL_MODE}" = "error" ]; then
+    [ -n "${fail}" ] && exit 22
+    printf '<html>404 Not Found</html>\n' > "${out}"
+    exit 0
+fi
+printf 'NEW DATABASE\n' > "${out}"
+SHIM
+    chmod 755 "${BATS_TEST_TMPDIR}/shim/curl"
+}
+
+macvendor_run() {
+    run bash -c "
+        export PATH='${BATS_TEST_TMPDIR}/shim':\"\${PATH}\"
+        export CURL_MODE='${1}'
+        SKIP_INSTALL=true
+        source /opt/pihole/COL_TABLE
+        source /opt/pihole/basic-install.sh
+        set +e
+        PI_HOLE_CONFIG_DIR='${BATS_TEST_TMPDIR}/config'
+        as_pihole() { \"\$@\"; }
+        download_macvendor_db
+    "
+}
+
+@test "download_macvendor_db keeps a database that works when the download fails" {
+    make_macvendor_curl
+    mkdir -p "${BATS_TEST_TMPDIR}/config"
+    printf 'GOOD DATABASE\n' > "${BATS_TEST_TMPDIR}/config/macvendor.db"
+
+    macvendor_run error
+    assert_failure
+
+    run cat "${BATS_TEST_TMPDIR}/config/macvendor.db"
+    assert_output "GOOD DATABASE"
+    # and no partial file is left behind
+    assert_equal "$(ls -A "${BATS_TEST_TMPDIR}/config")" "macvendor.db"
+}
+
+@test "download_macvendor_db replaces the database with a download that worked" {
+    make_macvendor_curl
+    mkdir -p "${BATS_TEST_TMPDIR}/config"
+    printf 'OLD DATABASE\n' > "${BATS_TEST_TMPDIR}/config/macvendor.db"
+
+    macvendor_run ok
+    assert_success
+
+    run cat "${BATS_TEST_TMPDIR}/config/macvendor.db"
+    assert_output "NEW DATABASE"
+    assert_equal "$(ls -A "${BATS_TEST_TMPDIR}/config")" "macvendor.db"
+}
