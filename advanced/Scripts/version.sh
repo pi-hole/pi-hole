@@ -8,16 +8,19 @@
 # This file is copyright under the latest version of the EUPL.
 # Please see LICENSE file for your rights under this license.
 
+PI_HOLE_SCRIPT_DIR="/opt/pihole"
+PI_HOLE_CONFIG_DIR="/etc/pihole"
+
 # shellcheck source=./advanced/Scripts/utils.sh
-. /opt/pihole/utils.sh
+. "${PI_HOLE_SCRIPT_DIR}/utils.sh"
 
 # Load the versions file populated by updatechecker.sh
-cachedVersions="/etc/pihole/versions"
+cachedVersions="${PI_HOLE_CONFIG_DIR}/versions"
 
 if [ -f "${cachedVersions}" ]; then
     loadVersionFile "${cachedVersions}"
 else
-    echo "Could not find /etc/pihole/versions. Running update now."
+    echo "Could not find ${PI_HOLE_CONFIG_DIR}/versions. Running update now."
     pihole updatechecker
     loadVersionFile "${cachedVersions}"
 fi

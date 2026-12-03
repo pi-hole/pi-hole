@@ -21,8 +21,9 @@ set -o pipefail
 ######## GLOBAL VARS ########
 # These variables would normally be next to the other files
 # but we need them to be first in order to get the colors needed for the script output
-PIHOLE_SCRIPTS_DIRECTORY="/opt/pihole"
-PIHOLE_COLTABLE_FILE="${PIHOLE_SCRIPTS_DIRECTORY}/COL_TABLE"
+PI_HOLE_CONFIG_DIR="/etc/pihole"
+PI_HOLE_SCRIPT_DIR="/opt/pihole"
+PIHOLE_COLTABLE_FILE="${PI_HOLE_SCRIPT_DIR}/COL_TABLE"
 
 # These provide the colors we need for making the log more readable
 if [[ -f ${PIHOLE_COLTABLE_FILE} ]]; then
@@ -42,9 +43,9 @@ else
 fi
 
 # shellcheck source=./advanced/Scripts/utils.sh
-source /opt/pihole/utils.sh
+source "${PI_HOLE_SCRIPT_DIR}/utils.sh"
 
-loadVersionFile /etc/pihole/versions
+loadVersionFile "${PI_HOLE_CONFIG_DIR}/versions"
 
 # Read the value of an FTL config key. The value is printed to stdout.
 get_ftl_conf_value() {
@@ -65,13 +66,11 @@ FORUMS_URL="${COL_CYAN}https://discourse.pi-hole.net${COL_NC}"
 
 # Directories required by Pi-hole
 # https://discourse.pi-hole.net/t/what-files-does-pi-hole-use/1684
-CORE_GIT_DIRECTORY="/etc/.pihole"
+PI_HOLE_GIT_DIR="/etc/.pihole"
+PI_HOLE_LOG_DIR="/var/log/pihole"
 CRON_D_DIRECTORY="/etc/cron.d"
 DNSMASQ_D_DIRECTORY="/etc/dnsmasq.d"
-PIHOLE_DIRECTORY="/etc/pihole"
-PIHOLE_SCRIPTS_DIRECTORY="/opt/pihole"
-BIN_DIRECTORY="/usr/local/bin"
-LOG_DIRECTORY="/var/log/pihole"
+PI_HOLE_BIN_DIR="/usr/local/bin"
 HTML_DIRECTORY="$(get_ftl_conf_value "webserver.paths.webroot")"
 WEBHOME_PATH="$(get_ftl_conf_value "webserver.paths.webhome")"
 WEB_GIT_DIRECTORY="${HTML_DIRECTORY}${WEBHOME_PATH}"
@@ -83,24 +82,24 @@ ETC_LOGROTATE_DIRECTORY="${ETC}/logrotate.d"
 # https://discourse.pi-hole.net/t/what-files-does-pi-hole-use/1684
 PIHOLE_CRON_FILE="${CRON_D_DIRECTORY}/pihole"
 
-PIHOLE_INSTALL_LOG_FILE="${PIHOLE_DIRECTORY}/install.log"
-PIHOLE_RAW_BLOCKLIST_FILES="${PIHOLE_DIRECTORY}/list.*"
+PIHOLE_INSTALL_LOG_FILE="${PI_HOLE_CONFIG_DIR}/install.log"
+PIHOLE_RAW_BLOCKLIST_FILES="${PI_HOLE_CONFIG_DIR}/list.*"
 PIHOLE_LOGROTATE_FILE="${ETC_LOGROTATE_DIRECTORY}/pihole"
-PIHOLE_FTL_CONF_FILE="${PIHOLE_DIRECTORY}/pihole.toml"
-PIHOLE_DNSMASQ_CONF_FILE="${PIHOLE_DIRECTORY}/dnsmasq.conf"
-PIHOLE_VERSIONS_FILE="${PIHOLE_DIRECTORY}/versions"
+PIHOLE_FTL_CONF_FILE="${PI_HOLE_CONFIG_DIR}/pihole.toml"
+PIHOLE_DNSMASQ_CONF_FILE="${PI_HOLE_CONFIG_DIR}/dnsmasq.conf"
+PIHOLE_VERSIONS_FILE="${PI_HOLE_CONFIG_DIR}/versions"
 
 PIHOLE_GRAVITY_DB_FILE="$(get_ftl_conf_value "files.gravity")"
 
 PIHOLE_FTL_DB_FILE="$(get_ftl_conf_value "files.database")"
 
-PIHOLE_COMMAND="${BIN_DIRECTORY}/pihole"
+PIHOLE_COMMAND="${PI_HOLE_BIN_DIR}/pihole"
 
 FTL_PID="/run/pihole-FTL.pid" # Hardcoded PID path — see GHSA-6w8x-p785-6pm4
 
-PIHOLE_LOG="${LOG_DIRECTORY}/pihole.log"
-PIHOLE_LOG_GZIPS="${LOG_DIRECTORY}/pihole.log.[0-9].*"
-PIHOLE_DEBUG_LOG="${LOG_DIRECTORY}/pihole_debug.log"
+PIHOLE_LOG="${PI_HOLE_LOG_DIR}/pihole.log"
+PIHOLE_LOG_GZIPS="${PI_HOLE_LOG_DIR}/pihole.log.[0-9].*"
+PIHOLE_DEBUG_LOG="${PI_HOLE_LOG_DIR}/pihole_debug.log"
 PIHOLE_FTL_LOG="$(get_ftl_conf_value "files.log.ftl")"
 PIHOLE_WEBSERVER_LOG="$(get_ftl_conf_value "files.log.webserver")"
 
@@ -150,7 +149,7 @@ read_pihole_file() {
     local file="${1}"
     shift
     case "${file}" in
-        "${PIHOLE_DIRECTORY}"/*|"${LOG_DIRECTORY}"/*) as_pihole "$@" ;;
+        "${PI_HOLE_CONFIG_DIR}"/*|"${PI_HOLE_LOG_DIR}"/*) as_pihole "$@" ;;
         *) "$@" ;;
     esac
 }
@@ -324,7 +323,7 @@ check_ftl_version() {
 # Checks the core version of the Pi-hole codebase
 check_component_versions() {
     # Check the Core version, branch, and commit
-    compare_local_version_to_git_version "${CORE_GIT_DIRECTORY}" "Core"
+    compare_local_version_to_git_version "${PI_HOLE_GIT_DIR}" "Core"
     # Check the Web version, branch, and commit
     compare_local_version_to_git_version "${WEB_GIT_DIRECTORY}" "Web"
     # Check the FTL version
@@ -340,7 +339,7 @@ diagnose_operating_system() {
     # Display the current test that is running
     echo_current_diagnostic "Operating system"
 
-    # If DOCKER_VERSION is set (Sourced from /etc/pihole/versions at start of script), include this information in the debug output
+    # If DOCKER_VERSION is set (Sourced from $PI_HOLE_CONFIG_DIR/versions at start of script), include this information in the debug output
     [ -n "${DOCKER_VERSION}" ] && log_write "${INFO} Pi-hole Docker Container: ${DOCKER_VERSION}"
 
     # If there is a /etc/*release file, it's probably a supported operating system, so we can
@@ -996,10 +995,10 @@ show_content_of_files_in_dir() {
 
 show_content_of_pihole_files() {
     # Show the content of the files in each of Pi-hole's folders
-    show_content_of_files_in_dir "${PIHOLE_DIRECTORY}"
+    show_content_of_files_in_dir "${PI_HOLE_CONFIG_DIR}"
     show_content_of_files_in_dir "${DNSMASQ_D_DIRECTORY}"
     show_content_of_files_in_dir "${CRON_D_DIRECTORY}"
-    show_content_of_files_in_dir "${LOG_DIRECTORY}"
+    show_content_of_files_in_dir "${PI_HOLE_LOG_DIR}"
     show_content_of_files_in_dir "${SHM_DIRECTORY}"
     show_content_of_files_in_dir "${ETC}"
 }
