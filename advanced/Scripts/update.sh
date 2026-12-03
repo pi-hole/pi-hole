@@ -222,8 +222,10 @@ main() {
     fi
 
     if [[ "${FTL_update}" == true || "${core_update}" == true ]]; then
-        ${PI_HOLE_FILES_DIR}/automated\ install/basic-install.sh --repair --unattended || \
-            echo -e "${basicError}" && exit 1
+        if ! "${PI_HOLE_FILES_DIR}/automated install/basic-install.sh" --repair --unattended; then
+            echo -e "${basicError}"
+            exit 1
+        fi
     fi
 
     if [[ "${FTL_update}" == true || "${core_update}" == true || "${web_update}" == true ]]; then
