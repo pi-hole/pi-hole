@@ -136,6 +136,26 @@ gravity_resync_lists() {
   fi
 }
 
+# Drop the gravity and antigravity tables from a copy of the old database,
+# compact it and keep it as backup no. 1
+gravity_backup_database() {
+  local backup="${1}"
+  output=$({ printf ".timeout 30000\\nDROP TABLE IF EXISTS gravity;\\nDROP TABLE IF EXISTS antigravity;\\nVACUUM;\\n" | pihole-FTL sqlite3 -ni "${backup}"; } 2>&1)
+  status="$?"
+
+  if [[ "${status}" -ne 0 ]]; then
+    echo -e "\\n  ${CROSS} Unable to clean current database for backup\\n"
+    echo -e "  ${CROSS} ${output}\\n"
+    rm -f "${backup}"
+    return
+  fi
+
+  # If multiple gravityBCKfile's are present (appended with a number), rotate them
+  # We keep at most 10 backups
+  rotate_gravity_backup
+  mv "${backup}" "${gravityBCKfile}.1"
+}
+
 # Copy data from old to new database file and swap them
 gravity_swap_databases() {
   gravity_resync_lists
@@ -156,35 +176,42 @@ gravity_swap_databases() {
   oldAvail=false
   if [ "${availableBlocks}" -gt "$((gravityBlocks * 2))" ] && [ -f "${gravityDBfile}" ]; then
     oldAvail=true
-    cp -p "${gravityDBfile}" "${gravityOLDfile}"
+    ln -f "${gravityDBfile}" "${gravityOLDfile}" 2>/dev/null || cp -p "${gravityDBfile}" "${gravityOLDfile}"
   fi
 
-  # Drop the gravity and antigravity tables + subsequent VACUUM the current
-  # database for compaction
-  output=$({ printf ".timeout 30000\\nDROP TABLE IF EXISTS gravity;\\nDROP TABLE IF EXISTS antigravity;\\nVACUUM;\\n" | pihole-FTL sqlite3 -ni "${gravityDBfile}"; } 2>&1)
-  status="$?"
+  # Check if the backup directory exists
+  if [ ! -d "${gravityBCKdir}" ]; then
+    mkdir -p "${gravityBCKdir}" && chown pihole:pihole "${gravityBCKdir}"
+  fi
 
-  if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to clean current database for backup\\n"
-    echo -e "  ${CROSS} ${output}\\n"
-  else
-    # Check if the backup directory exists
-    if [ ! -d "${gravityBCKdir}" ]; then
-      mkdir -p "${gravityBCKdir}" && chown pihole:pihole "${gravityBCKdir}"
+  # FTL reads the live database until the new one is moved in, so the backup is
+  # cleaned on a copy, or on a hard link once the new database is in place
+  backupFile="${gravityBCKfile}.new"
+  rm -f "${backupFile}"
+  if [ ! -f "${gravityDBfile}" ]; then
+    backupFile=""
+  elif ${oldAvail}; then
+    output=$({ printf ".timeout 30000\\n.backup '%s'\\n" "${backupFile}" | pihole-FTL sqlite3 -ni "${gravityDBfile}"; } 2>&1)
+    status="$?"
+    if [[ "${status}" -ne 0 ]]; then
+      echo -e "\\n  ${CROSS} Unable to copy current database for backup\\n"
+      echo -e "  ${CROSS} ${output}\\n"
+    else
+      fix_owner_permissions "${backupFile}"
+      gravity_backup_database "${backupFile}"
     fi
-
-    # If multiple gravityBCKfile's are present (appended with a number), rotate them
-    # We keep at most 10 backups
-    rotate_gravity_backup
-
-    # Move the old database to the backup location
-    mv "${gravityDBfile}" "${gravityBCKfile}.1"
+    backupFile=""
+  elif ! ln -f "${gravityDBfile}" "${backupFile}" 2>/dev/null; then
+    backupFile=""
   fi
-
 
   # Move the new database to the correct location
   mv "${gravityTEMPfile}" "${gravityDBfile}"
   echo -e "${OVER}  ${TICK} ${str}"
+
+  if [[ -n "${backupFile}" ]]; then
+    gravity_backup_database "${backupFile}"
+  fi
 
   if ${oldAvail}; then
     echo -e "  ${TICK} The old database remains available"
