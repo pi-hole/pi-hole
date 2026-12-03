@@ -47,6 +47,11 @@ gravityDBresync="${piholeGitDir}/advanced/Templates/gravity_resync.sql"
 domainsExtension="domains"
 curl_connect_timeout=10
 etag_support=false
+# Values that do not change during a gravity run. They are read on first use and
+# reused for every list instead of forking pihole-FTL/curl once per list.
+curl_output_format=""
+blocking_mode=""
+dns_upstreams=""
 
 # Check gravity temp directory
 if [ ! -d "${GRAVITY_TMPDIR}" ] || [ ! -w "${GRAVITY_TMPDIR}" ]; then
@@ -605,10 +610,43 @@ compareLists() {
   fi
 }
 
+# Determine, once, the "-w" format that curl uses to report the HTTP status code
+# and error message. The result is stored in ${curl_output_format}
+set_curl_output_format() {
+  local curlVersion
+
+  if [[ -n "${curl_output_format}" ]]; then
+    return 0
+  fi
+
+  # Define the generic error message
+  curl_output_format='%{http_code};No message available. Non supported curl version.'
+
+  # Get the current installed curl version.
+  curlVersion=$(curl --version | awk '{print $2;exit}')
+
+  # Check if the installed curl version supports the "-w %{errormsg}" option.
+  # The minimum curl version supporting this option is 7.75.0.
+  # (https://github.com/pi-hole/pi-hole/pull/6605#discussion_r3112153347)
+  #
+  # We use "awk" to compare versions by subtracting 7.75 from the version number.
+  # If the result is greater than or equal to zero, the option is supported.
+  # (see https://github.com/pi-hole/pi-hole/issues/6615)
+  #
+  # Notes:
+  # - Use parameter expansion to get only Major and Minor version parts (containing only one dot).
+  # - The comparison result will be true or false. We use it as exit code.
+  # - awk considers "true=1". We negate the comparison to exit with "0" when a desired version is found.
+  if echo "${curlVersion%.*}" | awk '{exit !($1 - 7.75 >= 0)}'; then
+    # Use the error message returned by curl
+    curl_output_format='%{http_code};%{errormsg}'
+  fi
+}
+
 # Download specified URL and perform checks on HTTP status and file content
 gravity_DownloadBlocklistFromUrl() {
   local url="${1}" adlistID="${2}" saveLocation="${3}" compression="${4}" gravity_type="${5}" domain="${6}"
-  local listCurlBuffer str curlVersion curlOutput httpCode curlErrorMsg="" curlExitCode="" curlOutputFormat=""
+  local listCurlBuffer str curlOutput httpCode curlErrorMsg="" curlExitCode="" curlOutputFormat=""
   local success="" ip dig_output file_path ip_addr port blocked=false download=true
   # customUpstreamResolver is an array so the --resolve option is passed to curl as exactly two arguments
   local customUpstreamResolver=()
@@ -659,7 +697,10 @@ gravity_DownloadBlocklistFromUrl() {
   # Check if this domain is blocked by Pi-hole but only if the domain is not a
   # local file or empty
   if [[ ${url} != "file"* ]] && [[ -n "${domain}" ]]; then
-    case $(getFTLConfigValue dns.blocking.mode) in
+    if [[ -z "${blocking_mode}" ]]; then
+      blocking_mode="$(getFTLConfigValue dns.blocking.mode)"
+    fi
+    case "${blocking_mode}" in
     "IP-NODATA-AAAA" | "IP")
       # Get IP address of this domain
       ip="$(dig "${domain}" +short)"
@@ -688,7 +729,10 @@ gravity_DownloadBlocklistFromUrl() {
     if [[ "${blocked}" == true ]]; then
       # Get first defined upstream server
       local upstream
-      upstream="$(getFTLConfigValue dns.upstreams)"
+      if [[ -z "${dns_upstreams}" ]]; then
+        dns_upstreams="$(getFTLConfigValue dns.upstreams)"
+      fi
+      upstream="${dns_upstreams}"
 
       # Isolate first upstream server from a string like
       # [ 1.2.3.4#1234, 5.6.7.8#5678, ... ]
@@ -763,28 +807,10 @@ gravity_DownloadBlocklistFromUrl() {
   fi
 
   if [[ "${download}" == true ]]; then
-    # Define the generic error message
-    curlOutputFormat='%{http_code};No message available. Non supported curl version.'
-
-    # Get the current installed curl version.
-    curlVersion=$(curl --version | awk '{print $2;exit}')
-
-    # Check if the installed curl version supports the "-w %{errormsg}" option.
-    # The minimum curl version supporting this option is 7.75.0.
-    # (https://github.com/pi-hole/pi-hole/pull/6605#discussion_r3112153347)
-    #
-    # We use "awk" to compare versions by subtracting 7.75 from the version number.
-    # If the result is greater than or equal to zero, the option is supported.
-    # (see https://github.com/pi-hole/pi-hole/issues/6615)
-    #
-    # Notes:
-    # - Use parameter expansion to get only Major and Minor version parts (containing only one dot).
-    # - The comparison result will be true or false. We use it as exit code.
-    # - awk considers "true=1". We negate the comparison to exit with "0" when a desired version is found.
-    if echo "${curlVersion%.*}" | awk '{exit !($1 - 7.75 >= 0)}'; then
-        # Use the error message returned by curl
-        curlOutputFormat='%{http_code};%{errormsg}'
-    fi
+    # The installed curl does not change during a run, so the output format is
+    # determined only once and reused for all lists.
+    set_curl_output_format
+    curlOutputFormat="${curl_output_format}"
 
     # This command will output the HTTP code and an error message, if available.
     # Error messages are suppressed by "-s" option.
@@ -899,13 +925,17 @@ gravity_Table_Count() {
   local table="${1}"
   local str="${2}"
   local num
-  num="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT COUNT(*) FROM ${table};")"
   if [[ "${table}" == "gravity" || "${table}" == "antigravity" ]]; then
     local unique
-    unique="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT COUNT(*) FROM (SELECT DISTINCT domain FROM ${table});")"
+    # Get both numbers with one sqlite3 process. Keep them as two subqueries: the
+    # number of unique domains is then counted from the covering index, while
+    # COUNT(DISTINCT domain) next to COUNT(*) would build a temporary B-tree of
+    # all the domains of the (largest) table.
+    IFS='|' read -r num unique < <(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT (SELECT COUNT(*) FROM ${table}), (SELECT COUNT(*) FROM (SELECT DISTINCT domain FROM ${table}));")
     echo -e "  ${INFO} Number of ${str}: ${num} (${COL_BOLD}${unique} unique domains${COL_NC})"
     pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "INSERT OR REPLACE INTO info (property,value) VALUES ('${table}_count',${unique});"
   else
+    num="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT COUNT(*) FROM ${table};")"
     echo -e "  ${INFO} Number of ${str}: ${num}"
   fi
 }
