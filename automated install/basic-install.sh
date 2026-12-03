@@ -1305,6 +1305,10 @@ installConfigs() {
         fi
     fi
 
+    # Every service hands FTL its capabilities at start. File capabilities on
+    # the binary would apply to every user running it, so remove any left over
+    setcap -r /usr/bin/pihole-FTL 2>/dev/null || true
+
     # Install pihole-FTL systemd or init.d service, based on whether systemd is the init system or not
     if ps -p 1 -o comm= | grep -q systemd; then
         install -T -m 0644 "${PI_HOLE_LOCAL_REPO}/advanced/Templates/pihole-FTL.systemd" '/etc/systemd/system/pihole-FTL.service'

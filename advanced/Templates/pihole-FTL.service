@@ -28,6 +28,14 @@ cleanup() {
     sh "${PI_HOLE_SCRIPT_DIR}/pihole-FTL-poststop.sh"
 }
 
+# Run a command as the pihole user with FTL's capabilities in its ambient set,
+# like systemd and OpenRC do. File capabilities would apply to every user
+as_pihole_with_caps() {
+  caps="+net_bind_service,+net_raw,+net_admin,+sys_nice,+chown,+sys_time"
+  setpriv --reuid=pihole --regid=pihole --init-groups \
+    --inh-caps="${caps}" --ambient-caps="${caps}" -- "$@"
+}
+
 
 # Start the service
 start() {
@@ -37,8 +45,10 @@ start() {
     # Run pre-start script, which pre-creates all expected files with correct permissions
     sh "${PI_HOLE_SCRIPT_DIR}/pihole-FTL-prestart.sh"
 
-    if setcap CAP_NET_BIND_SERVICE,CAP_NET_RAW,CAP_NET_ADMIN,CAP_SYS_NICE,CAP_CHOWN,CAP_SYS_TIME+eip "/usr/bin/pihole-FTL"; then
-      setpriv --reuid=pihole --regid=pihole --init-groups -- /usr/bin/pihole-FTL
+    # Probe with a no-op first: if the capabilities cannot be granted, FTL
+    # still starts, as root
+    if as_pihole_with_caps true 2>/dev/null; then
+      as_pihole_with_caps /usr/bin/pihole-FTL
     else
       echo "Warning: Starting pihole-FTL as root because setting capabilities is not supported on this system"
       /usr/bin/pihole-FTL
