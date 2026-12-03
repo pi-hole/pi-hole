@@ -325,8 +325,12 @@ check_ftl_version() {
 check_component_versions() {
     # Check the Core version, branch, and commit
     compare_local_version_to_git_version "${CORE_GIT_DIRECTORY}" "Core"
-    # Check the Web version, branch, and commit
-    compare_local_version_to_git_version "${WEB_GIT_DIRECTORY}" "Web"
+    # Check the Web version, branch, and commit. Its path comes from pihole.toml,
+    # so run git as the pihole user (see as_pihole), with a HOME that user can read
+    (
+        git() { as_pihole env HOME=/ git -C "${WEB_GIT_DIRECTORY}" "$@"; }
+        compare_local_version_to_git_version "${WEB_GIT_DIRECTORY}" "Web"
+    )
     # Check the FTL version
     check_ftl_version
 }

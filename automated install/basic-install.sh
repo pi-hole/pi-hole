@@ -83,6 +83,9 @@ webInterfaceGitUrl="https://github.com/pi-hole/web.git"
 webInterfaceDir="${webroot}/admin"
 piholeGitUrl="https://github.com/pi-hole/pi-hole.git"
 PI_HOLE_LOCAL_REPO="/etc/.pihole"
+# The web repo path can come from pihole.toml, so never let git use a bare repo it
+# only finds by searching (same as -c safe.bareRepository=explicit, git 2.38+)
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=explicit
 # List of pihole scripts, stored in an array
 PI_HOLE_FILES=(list piholeDebug piholeLogFlush setupLCD update version gravity uninstall webpage)
 # This directory is where the Pi-hole scripts will be installed
@@ -590,16 +593,37 @@ resetRepo() {
     return 0
 }
 
-# Whether a directory is a checkout of the Pi-hole web interface: not a symlink,
-# the top level of a git working tree, and cloned from the web repository (or
-# from its old name, which installs before v5.17.2 still have as origin).
+# Whether root may run git in a directory named in pihole.toml, which the pihole
+# user controls: it and its .git are root-owned and not group- or world-writable,
+# and no directory above it is a symlink or lets that user swap it before git runs.
+is_root_owned_repo() {
+    local directory dir
+    directory="$(tr -s / <<< "${1}")"
+    directory="${directory%/}"
+    [[ "${directory}" == /* ]] || return 1
+    for dir in "${directory}" "${directory}/.git"; do
+        [[ -d "${dir}" && ! -L "${dir}" && -O "${dir}" ]] || return 1
+        [[ -n "$(find "${dir}" -maxdepth 0 ! -perm /022 2>/dev/null)" ]] || return 1
+    done
+    dir="${directory}"
+    while dir="${dir%/*}"; [[ -n "${dir}" ]]; do
+        [[ ! -L "${dir}" && "$(stat -c %U "${dir}")" != "pihole" ]] || return 1
+        # In a sticky directory such as /tmp it can only rename its own entries
+        [[ -k "${dir}" ]] || as_pihole test ! -w "${dir}" 2>/dev/null || return 1
+    done
+}
+
+# Whether a directory is a checkout of the Pi-hole web interface: root-owned
+# (see is_root_owned_repo), the top level of a git working tree, and cloned from
+# the web repository (or from its old name, which installs before v5.17.2 still
+# have as origin).
 # The web interface path comes from pihole.toml, which the pihole user
 # controls, so root must check this before resetting, updating or deleting it.
 # Otherwise that user could point it at any other root-owned git working tree,
 # such as /etc under etckeeper (GHSA-v533-5hm8-mf45).
 is_web_interface_repo() {
     local directory="${1%/}"
-    [[ -d "${directory}" && ! -L "${directory}" ]] || return 1
+    is_root_owned_repo "${directory}" || return 1
     [[ "$(git -C "${directory}" rev-parse --show-toplevel 2>/dev/null)" == "$(realpath "${directory}")" ]] || return 1
     case "$(git -C "${directory}" remote get-url origin 2>/dev/null)" in
         "${webInterfaceGitUrl}"|"https://github.com/pi-hole/AdminLTE.git") return 0 ;;
@@ -2012,7 +2036,7 @@ clone_or_reset_repos() {
                     exit 1
                 }
         else
-            printf "  %b Not resetting %s: it is not a checkout of %s\\n" "${CROSS}" "${webInterfaceDir}" "${webInterfaceGitUrl}"
+            printf "  %b Not resetting %s: it is not a root-owned checkout of %s\\n" "${CROSS}" "${webInterfaceDir}" "${webInterfaceGitUrl}"
         fi
     # Otherwise, a fresh installation is happening
     else
