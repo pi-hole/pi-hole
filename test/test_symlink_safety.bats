@@ -320,6 +320,19 @@ uninstall_fn() {
     rm -rf /opt/pihole-test-root
 }
 
+@test "uninstall.sh goes on when there is no git safe.directory entry to remove" {
+    # git exits with 5 when there is nothing to remove, which stopped the
+    # uninstallation (set -e comes from basic-install.sh) before the rest of the files
+    rm -f /etc/gitconfig
+    mkdir -p /etc/logrotate.d "${BATS_TEST_TMPDIR}/config"
+    touch /etc/logrotate.d/pihole
+
+    uninstall_fn "PI_HOLE_CONFIG_DIR='${BATS_TEST_TMPDIR}/config'; PI_HOLE_LOCAL_REPO='${BATS_TEST_TMPDIR}/repo'; PI_HOLE_INSTALL_DIR='${BATS_TEST_TMPDIR}/install'; ADMIN_INTERFACE_DIR='${BATS_TEST_TMPDIR}/admin'; removePiholeFiles"
+    assert_success
+    assert_output --partial "Removed config files"
+    assert_not_exists /etc/logrotate.d/pihole
+}
+
 @test "move_old_dnsmasq_ftl_configs moves the v5 configs into a pihole-owned migration directory" {
     chown pihole:pihole /etc/pihole
     make_v5_dnsmasq_configs
