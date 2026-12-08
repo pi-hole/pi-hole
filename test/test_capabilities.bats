@@ -27,7 +27,7 @@ setup() {
     if [[ -e "${FTL_BIN}" ]]; then
         mv "${FTL_BIN}" "${BATS_TEST_TMPDIR}/pihole-FTL.orig"
     fi
-    printf '#!/bin/sh\nid -un > /tmp/pihole-FTL-stub.out\n' > "${FTL_BIN}"
+    printf '#!/bin/sh\nid -un > /tmp/pihole-FTL-stub.out\ngrep ^CapAmb /proc/self/status >> /tmp/pihole-FTL-stub.out\n' > "${FTL_BIN}"
     chmod 0755 "${FTL_BIN}"
 }
 
@@ -62,4 +62,28 @@ teardown() {
 
     run getcap "${FTL_BIN}"
     assert_output ""
+}
+
+@test "SysV service starts pihole-FTL as pihole without CAP_SYS_TIME where it cannot be granted" {
+    install -T -m 0755 /etc/.pihole/advanced/Templates/pihole-FTL-prestart.sh /opt/pihole/pihole-FTL-prestart.sh
+    install -T -m 0755 /etc/.pihole/advanced/Templates/pihole-FTL-poststop.sh /opt/pihole/pihole-FTL-poststop.sh
+
+    # Like in an LXC container
+    run setpriv --bounding-set -sys_time -- sh "${SYSV_SCRIPT}" start
+    assert_success
+    run cat /tmp/pihole-FTL-stub.out
+    assert_line --index 0 "pihole"
+    # CAP_CHOWN, CAP_NET_BIND_SERVICE, CAP_NET_ADMIN, CAP_NET_RAW and CAP_SYS_NICE
+    assert_line --index 1 --regexp "^CapAmb:[[:space:]]+0000000000803401$"
+}
+
+@test "SysV service does not start pihole-FTL without a capability it needs" {
+    install -T -m 0755 /etc/.pihole/advanced/Templates/pihole-FTL-prestart.sh /opt/pihole/pihole-FTL-prestart.sh
+    install -T -m 0755 /etc/.pihole/advanced/Templates/pihole-FTL-poststop.sh /opt/pihole/pihole-FTL-poststop.sh
+
+    run setpriv --bounding-set -net_raw,-sys_nice -- sh "${SYSV_SCRIPT}" start
+    assert_failure
+    assert_output --partial "these capabilities cannot be granted on this system: CAP_NET_RAW CAP_SYS_NICE"
+    run test -e /tmp/pihole-FTL-stub.out
+    assert_failure
 }
