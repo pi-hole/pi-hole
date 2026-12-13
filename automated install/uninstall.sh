@@ -174,8 +174,11 @@ removePiholeFiles() {
     rm -f /etc/sudoers.d/pihole &> /dev/null
 
     # Remove the git safe.directory entries added for the "pihole"-user updatechecker
+    # git exits with 5 when there is no such entry (for example for a web interface
+    # that is not owned by root, see mark_repos_safe), and with set -e that would
+    # stop the uninstallation here
     for repo in "${PI_HOLE_LOCAL_REPO:-/etc/.pihole}" "${ADMIN_INTERFACE_DIR:-/var/www/html/admin}"; do
-        git config --system --unset-all --fixed-value safe.directory "${repo}" &> /dev/null
+        git config --system --unset-all --fixed-value safe.directory "${repo}" &> /dev/null || true
     done
 
     # Remove logrotate configuration for Pi-hole
