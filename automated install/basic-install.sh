@@ -1940,7 +1940,9 @@ checkout_pull_branch() {
     # Data in the repositories is public anyway so we can make it readable by everyone (+r to keep executable permission if already set by git)
     chmod -R a+rX "${directory}"
 
-    git_pull=$(git pull --no-rebase || return 1)
+    # The return has to be outside of the command substitution, where it would only
+    # end the subshell and a failed pull would go unnoticed
+    git_pull=$(git pull --no-rebase) || return 1
 
     printf "  %b %s\\n" "${INFO}" "${git_pull}"
 
@@ -1990,6 +1992,19 @@ clone_or_reset_repos() {
     mark_repos_safe
 }
 
+# Download the macvendor database. It goes into the pihole-owned /etc/pihole, so
+# download it as that user. The download goes to a temporary file first: an error
+# page or an interrupted transfer must not replace a database that works.
+download_macvendor_db() {
+    local db="${PI_HOLE_CONFIG_DIR}/macvendor.db"
+    if as_pihole curl -sSL --fail "https://ftl.pi-hole.net/macvendor.db" -o "${db}.tmp"; then
+        as_pihole mv -f -- "${db}.tmp" "${db}"
+    else
+        as_pihole rm -f -- "${db}.tmp"
+        return 1
+    fi
+}
+
 # Download FTL binary to random temp directory and install FTL binary
 # Disable directive for SC2120 a value _can_ be passed to this function, but it is passed from an external script that sources this one
 FTLinstall() {
@@ -2031,9 +2046,8 @@ FTLinstall() {
         if sha1sum --status --quiet -c "${binary}".sha1; then
             printf "transferred... "
 
-            # Before stopping FTL, we download the macvendor database. It goes
-            # into the pihole-owned /etc/pihole, so download it as that user
-            as_pihole curl -sSL "https://ftl.pi-hole.net/macvendor.db" -o "${PI_HOLE_CONFIG_DIR}/macvendor.db" || true
+            # Before stopping FTL, we download the macvendor database
+            download_macvendor_db || true
 
 
             # If the binary already exists in /usr/bin, then we need to stop the service
@@ -2200,6 +2214,9 @@ FTLcheckUpdate() {
             if [ "${status}" -eq 1 ]; then
                 printf "  %b Branch \"%s\" is not available.\\n" "${INFO}" "${ftlBranch}"
                 printf "  %b Use %bpihole checkout ftl [branchname]%b to switch to a valid branch.\\n" "${INFO}" "${COL_GREEN}" "${COL_NC}"
+                # update.sh stops on this status. Without it the check goes on, finds no
+                # checksum to compare and reports an update, which is then not possible.
+                return 2
             elif [ "${status}" -eq 2 ]; then
                 printf "  %b Unable to download from ftl.pi-hole.net. Please check your Internet connection and try again later.\\n" "${CROSS}"
                 return 3
