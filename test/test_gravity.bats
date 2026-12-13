@@ -510,3 +510,62 @@ teardown() {
     assert_line --partial "${CROSS} List download failed: no cached list available"
     assert_line --partial "${TICK} Done."
 }
+
+@test "Gravity takes over list changes for a custom database path with single quotes" {
+    # The quotes have to stay part of one SQL string literal when the resync attaches the live database
+    local gravityDir="/tmp/pi'hole's'gravity"
+    # The second run waits for the connect timeout of its download, the lists are changed meanwhile
+    run env GRAVITY_DIR="${gravityDir}" bash -c "
+        rm -rf \"\${GRAVITY_DIR}\"
+        mkdir -p \"\${GRAVITY_DIR}/listsCache\"
+        chown -R pihole:pihole \"\${GRAVITY_DIR}\"
+        pihole-FTL --config files.gravity \"\${GRAVITY_DIR}/gravity.db\" >/dev/null
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'http://10.0.0.1/list'
+        pihole -g >/dev/null
+        pihole -g >/tmp/gravity.out 2>&1 &
+        for i in \$(seq 1 100); do grep -q 'Target: http://10.0.0.1/list' /tmp/gravity.out && break; sleep 0.1; done
+        pihole-FTL sqlite3 \"\${GRAVITY_DIR}/gravity.db\" \"INSERT INTO domainlist (type, domain) VALUES (1, 'added.during.gravity');\"
+        wait
+        pihole-FTL --config files.gravity /etc/pihole/gravity.db >/dev/null
+        cat /tmp/gravity.out
+        rm -f /tmp/gravity.out
+    "
+    assert_success
+    assert_line --partial "${INFO} Storing gravity database in"
+    assert_line --partial "${INFO} Target: http://10.0.0.1/list"
+    assert_line --partial "${TICK} Done."
+    refute_line --partial "Unable to take over list changes"
+
+    run pihole-FTL sqlite3 "${gravityDir}/gravity.db" "SELECT domain FROM domainlist JOIN domainlist_by_group ON domainlist_id = id;"
+    assert_output "added.during.gravity"
+
+    rm -rf "${gravityDir}"
+}
+
+@test "Gravity keeps the lists, clients and groups of this run if taking over list changes fails" {
+    # An extra column in the live client table makes the resync fail after it has already
+    # replaced groups, domains and lists. The whole resync has to be rolled back.
+    run bash -c "
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'http://10.0.0.1/list'
+        pihole -g >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO [group] (name) VALUES ('resync test'); INSERT INTO client (ip) VALUES ('10.1.2.3'); INSERT INTO client_by_group (client_id, group_id) SELECT c.id, g.id FROM client c, [group] g WHERE c.ip = '10.1.2.3' AND g.name = 'resync test';\"
+        pihole -g >/tmp/gravity.out 2>&1 &
+        for i in \$(seq 1 100); do grep -q 'Target: http://10.0.0.1/list' /tmp/gravity.out && break; sleep 0.1; done
+        pihole-FTL sqlite3 /etc/pihole/gravity.db 'ALTER TABLE client ADD COLUMN extra TEXT;'
+        wait
+        cat /tmp/gravity.out
+        rm -f /tmp/gravity.out
+    "
+    assert_success
+    assert_line --partial "${INFO} Target: http://10.0.0.1/list"
+    assert_line --partial "${CROSS} Unable to take over list changes made while gravity was running"
+    assert_line --partial "${TICK} Done."
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT address FROM adlist JOIN adlist_by_group ON adlist_id = id;"
+    assert_output "http://10.0.0.1/list"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT c.ip, g.name FROM client c JOIN client_by_group cg ON cg.client_id = c.id JOIN [group] g ON g.id = cg.group_id WHERE g.id > 0;"
+    assert_output "10.1.2.3|resync test"
+}
