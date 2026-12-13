@@ -26,9 +26,9 @@ elif version_ge "${curlVersion}" "7.75.0"; then
     curl775=true
 fi
 
-# Really old curl versions miss a fix for using --etag-save and --etag-compare together (https://github.com/curl/curl/pull/5180)
-# Fixed in curl 7.70.0 - April 29 2020
-if version_ge "${curlVersion}" "7.70.0"; then
+# ETags are supported as of curl 7.68.0. Gravity saves them to a separate file, so the
+# --etag-save/--etag-compare bug fixed in curl 7.70.0 (https://github.com/curl/curl/pull/5180) does not apply
+if version_ge "${curlVersion}" "7.68.0"; then
     curl_etag_support=true
 fi
 
