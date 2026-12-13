@@ -414,6 +414,31 @@ teardown() {
     assert_output "changed during gravity|0|4"
 }
 
+@test "Gravity leaves the database FTL has open unchanged when swapping" {
+    # Keep the old database open on fd 8 like FTL does and compare its content after the swap
+    run bash -c "
+        rm -rf /etc/pihole/gravity_backups
+        /opt/pihole/gravity.sh --newdb
+        pihole -g >/dev/null
+        before=\$(sha256sum < /etc/pihole/gravity.db)
+        exec 8</etc/pihole/gravity.db
+        pihole -g
+        after=\$(sha256sum <&8)
+        [[ \"\${before}\" == \"\${after}\" ]] || echo 'Open database was modified'
+    "
+    assert_success
+    assert_line --partial "${TICK} The old database remains available"
+    refute_line --partial "Open database was modified"
+    refute_line --partial "Unable to"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity_old.db "SELECT name FROM sqlite_master WHERE name = 'gravity';"
+    assert_output "gravity"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity_backups/gravity.db.1 "SELECT name FROM sqlite_master WHERE name IN ('gravity', 'antigravity', 'adlist');"
+    assert_output "adlist"
+    assert_file_not_exists /etc/pihole/gravity_backups/gravity.db.new
+}
+
 @test "Gravity does not start while another gravity run holds the lock" {
     # Hold the lock on another file descriptor, like a concurrent gravity run would
     run bash -c "
