@@ -118,6 +118,7 @@ SUITE_1=(
     test_logflush.bats
     test_tail.bats
     test_capabilities.bats
+    test_query.bats
 )
 [[ "${DISTRO_FAMILY}" == "rhel" ]] && SUITE_1+=(test_selinux.bats)
 
