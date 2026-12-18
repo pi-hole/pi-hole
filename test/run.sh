@@ -112,8 +112,11 @@ SUITE_1=(
     test_network.bats
     test_utils.bats
     test_gravity.bats
+    test_list.bats
     test_symlink_safety.bats
+    test_updatecheck.bats
     test_logflush.bats
+    test_tail.bats
 )
 [[ "${DISTRO_FAMILY}" == "rhel" ]] && SUITE_1+=(test_selinux.bats)
 
