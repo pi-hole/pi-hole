@@ -532,6 +532,12 @@ gravity_DownloadBlocklists() {
     url="${sources[${i}]}"
     domain="${sourceDomains[${i}]}"
     id="${sourceIDs[${i}]}"
+    # Accept only plain numbers, the type is compared arithmetically and the ID ends up in file names
+    if [[ ! "${id}" =~ ^[0-9]+$ || ! "${sourceTypes[${i}]}" =~ ^[0-9]+$ ]]; then
+      echo -e "  ${CROSS} Invalid list ID or type, ignoring ${url}"
+      echo ""
+      continue
+    fi
     if [[ "${sourceTypes[${i}]}" -eq "0" ]]; then
       # Gravity list
       str="blocklist"
