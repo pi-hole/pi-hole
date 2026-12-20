@@ -587,6 +587,23 @@ resetRepo() {
     return 0
 }
 
+# Whether a directory is a checkout of the Pi-hole web interface: not a symlink,
+# the top level of a git working tree, and cloned from the web repository (or
+# from its old name, which installs before v5.17.2 still have as origin).
+# The web interface path comes from pihole.toml, which the pihole user
+# controls, so root must check this before resetting, updating or deleting it.
+# Otherwise that user could point it at any other root-owned git working tree,
+# such as /etc under etckeeper (GHSA-v533-5hm8-mf45).
+is_web_interface_repo() {
+    local directory="${1%/}"
+    [[ -d "${directory}" && ! -L "${directory}" ]] || return 1
+    [[ "$(git -C "${directory}" rev-parse --show-toplevel 2>/dev/null)" == "$(realpath "${directory}")" ]] || return 1
+    case "$(git -C "${directory}" remote get-url origin 2>/dev/null)" in
+        "${webInterfaceGitUrl}"|"https://github.com/pi-hole/AdminLTE.git") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 mark_repos_safe() {
     # The updatechecker cron job runs as the unprivileged "pihole" user so that
     # root never writes into the pihole-owned /etc/pihole directory (see
@@ -1964,12 +1981,16 @@ clone_or_reset_repos() {
                 printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${PI_HOLE_LOCAL_REPO}" "${COL_NC}"
                 exit 1
             }
-        # Reset the Web repo
-        resetRepo "${webInterfaceDir}" ||
-            {
-                printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${webInterfaceDir}" "${COL_NC}"
-                exit 1
-            }
+        # Reset the Web repo, if the configured path is one
+        if is_web_interface_repo "${webInterfaceDir}"; then
+            resetRepo "${webInterfaceDir}" ||
+                {
+                    printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${webInterfaceDir}" "${COL_NC}"
+                    exit 1
+                }
+        else
+            printf "  %b Not resetting %s: it is not a checkout of %s\\n" "${CROSS}" "${webInterfaceDir}" "${webInterfaceGitUrl}"
+        fi
     # Otherwise, a fresh installation is happening
     else
         # so get git files for Core

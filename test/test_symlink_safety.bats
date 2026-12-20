@@ -530,3 +530,74 @@ EOF
     assert_output --partial 'app_pwhash = ""'
     assert_output --partial "app_sudo = false"
 }
+
+# Create a root-owned git repository with one commit and the given origin
+make_repo_with_origin() {
+    make_repo "${1}"
+    git -C "${1}" remote add origin "${2}"
+    printf 'tracked\n' > "${1}/tracked"
+    git -C "${1}" add tracked
+    git -C "${1}" -c user.name=test -c user.email=test@example.com commit -q -m init
+}
+
+@test "is_web_interface_repo accepts only the top level of a web interface checkout" {
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/web" https://github.com/pi-hole/web.git
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/adminlte" https://github.com/pi-hole/AdminLTE.git
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/etc" https://example.com/etc.git
+    mkdir -p "${BATS_TEST_TMPDIR}/web/sub" "${BATS_TEST_TMPDIR}/plain"
+    ln -s "${BATS_TEST_TMPDIR}/web" "${BATS_TEST_TMPDIR}/link"
+
+    for dir in web web/ adminlte; do
+        run bash -c "source /opt/pihole/basic-install.sh; is_web_interface_repo '${BATS_TEST_TMPDIR}/${dir}'"
+        assert_success
+    done
+    for dir in etc web/sub plain link link/ missing; do
+        run bash -c "source /opt/pihole/basic-install.sh; is_web_interface_repo '${BATS_TEST_TMPDIR}/${dir}'"
+        assert_failure
+    done
+}
+
+# Run the installer's repair-mode repo reset, with pihole.toml naming the given
+# directory as the web interface
+run_repair_reset() {
+    mkdir -p "${BATS_TEST_TMPDIR}/shim"
+    printf '#!/bin/sh\ncase "$3" in\n  webserver.paths.webroot) echo "%s" ;;\n  webserver.paths.webhome) echo "/" ;;\nesac\n' "${1}" > "${BATS_TEST_TMPDIR}/shim/pihole-FTL"
+    chmod +x "${BATS_TEST_TMPDIR}/shim/pihole-FTL"
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/core" https://github.com/pi-hole/pi-hole.git
+    run bash -c "
+        PATH='${BATS_TEST_TMPDIR}/shim':\"\${PATH}\"
+        source /opt/pihole/basic-install.sh
+        PI_HOLE_LOCAL_REPO='${BATS_TEST_TMPDIR}/core'
+        repair=true
+        clone_or_reset_repos
+    "
+}
+
+@test "repair does not reset or chmod a configured web path that is another repository" {
+    # A root-owned git working tree such as /etc under etckeeper
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/etc" https://example.com/etc.git
+    printf 'local change\n' > "${BATS_TEST_TMPDIR}/etc/tracked"
+    printf 'root:CANARY-SECRET:0:0\n' > "${BATS_TEST_TMPDIR}/etc/shadow"
+    chmod 0600 "${BATS_TEST_TMPDIR}/etc/shadow"
+
+    run_repair_reset "${BATS_TEST_TMPDIR}/etc"
+    assert_success
+    assert_output --partial "Not resetting ${BATS_TEST_TMPDIR}/etc/"
+
+    run cat "${BATS_TEST_TMPDIR}/etc/tracked"
+    assert_output "local change"
+    run stat -c '%a' "${BATS_TEST_TMPDIR}/etc/shadow"
+    assert_output "600"
+}
+
+@test "repair resets the configured web interface checkout" {
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/admin" https://github.com/pi-hole/web.git
+    printf 'local change\n' > "${BATS_TEST_TMPDIR}/admin/tracked"
+
+    run_repair_reset "${BATS_TEST_TMPDIR}/admin"
+    assert_success
+    refute_output --partial "Not resetting"
+
+    run cat "${BATS_TEST_TMPDIR}/admin/tracked"
+    assert_output "tracked"
+}
