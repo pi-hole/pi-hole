@@ -83,6 +83,9 @@ webInterfaceGitUrl="https://github.com/pi-hole/web.git"
 webInterfaceDir="${webroot}/admin"
 piholeGitUrl="https://github.com/pi-hole/pi-hole.git"
 PI_HOLE_LOCAL_REPO="/etc/.pihole"
+# The web repo path can come from pihole.toml, so never let git use a bare repo it
+# only finds by searching (same as -c safe.bareRepository=explicit, git 2.38+)
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=explicit
 # List of pihole scripts, stored in an array
 PI_HOLE_FILES=(list piholeDebug piholeLogFlush setupLCD update version gravity uninstall webpage)
 # This directory is where the Pi-hole scripts will be installed
@@ -92,7 +95,8 @@ PI_HOLE_BIN_DIR="/usr/local/bin"
 PI_HOLE_V6_CONFIG="${PI_HOLE_CONFIG_DIR}/pihole.toml"
 fresh_install=true
 
-adlistFile="/etc/pihole/adlists.list"
+# an array to store blocklists that the user selects during the installation process.
+BLOCKLISTS=()
 # Pi-hole needs an IP address; to begin, these variables are empty since we don't know what the IP is until this script can run
 IPV4_ADDRESS=
 IPV6_ADDRESS=
@@ -103,10 +107,6 @@ PIHOLE_INTERFACE=
 
 # Where old configs go to if a v6 migration is performed
 V6_CONF_MIGRATION_DIR="/etc/pihole/migration_backup_v6"
-
-if [ -z "${USER}" ]; then
-    USER="$(id -un)"
-fi
 
 # dialog dimensions: Let dialog handle appropriate sizing.
 r=20
@@ -588,6 +588,44 @@ resetRepo() {
     popd &>/dev/null || return 1
     # Function succeeded, as "git reset" would have triggered a return earlier if it failed
     return 0
+}
+
+# Whether root may run git in a directory named in pihole.toml, which the pihole
+# user controls: it and its .git are root-owned and not group- or world-writable,
+# and no directory above it is a symlink or lets that user swap it before git runs.
+is_root_owned_repo() {
+    local directory dir
+    directory="$(tr -s / <<< "${1}")"
+    directory="${directory%/}"
+    [[ "${directory}" == /* ]] || return 1
+    for dir in "${directory}" "${directory}/.git"; do
+        [[ -d "${dir}" && ! -L "${dir}" && -O "${dir}" ]] || return 1
+        [[ -n "$(find "${dir}" -maxdepth 0 ! -perm /022 2>/dev/null)" ]] || return 1
+    done
+    dir="${directory}"
+    while dir="${dir%/*}"; [[ -n "${dir}" ]]; do
+        [[ ! -L "${dir}" && "$(stat -c %U "${dir}")" != "pihole" ]] || return 1
+        # In a sticky directory such as /tmp it can only rename its own entries
+        [[ -k "${dir}" ]] || as_pihole test ! -w "${dir}" 2>/dev/null || return 1
+    done
+}
+
+# Whether a directory is a checkout of the Pi-hole web interface: root-owned
+# (see is_root_owned_repo), the top level of a git working tree, and cloned from
+# the web repository (or from its old name, which installs before v5.17.2 still
+# have as origin).
+# The web interface path comes from pihole.toml, which the pihole user
+# controls, so root must check this before resetting, updating or deleting it.
+# Otherwise that user could point it at any other root-owned git working tree,
+# such as /etc under etckeeper (GHSA-v533-5hm8-mf45).
+is_web_interface_repo() {
+    local directory="${1%/}"
+    is_root_owned_repo "${directory}" || return 1
+    [[ "$(git -C "${directory}" rev-parse --show-toplevel 2>/dev/null)" == "$(realpath "${directory}")" ]] || return 1
+    case "$(git -C "${directory}" remote get-url origin 2>/dev/null)" in
+        "${webInterfaceGitUrl}"|"https://github.com/pi-hole/AdminLTE.git") return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 mark_repos_safe() {
@@ -1146,10 +1184,6 @@ setPrivacyLevel() {
 
 # A function to display a list of example blocklists for users to select
 chooseBlocklists() {
-    # Back up any existing adlist file, on the off chance that it exists.
-    if [[ -f "${adlistFile}" ]]; then
-        mv "${adlistFile}" "${adlistFile}.old"
-    fi
     # Let user select (or not) blocklists
     dialog --no-shadow --keep-tite \
         --backtitle "Pi-hole Installation" \
@@ -1164,7 +1198,7 @@ chooseBlocklists() {
     "${DIALOG_OK}")
         # If they chose yes,
         printf "  %b Installing StevenBlack's Unified Hosts List\\n" "${INFO}"
-        echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" >>"${adlistFile}"
+        BLOCKLISTS+=("https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts")
         ;;
     "${DIALOG_CANCEL}")
         # If they chose no,
@@ -1176,23 +1210,6 @@ chooseBlocklists() {
         exit 1
         ;;
     esac
-    # Create an empty adList file with appropriate permissions.
-    if [ ! -f "${adlistFile}" ]; then
-        install -m 644 /dev/null "${adlistFile}"
-    else
-        chmod 644 "${adlistFile}"
-    fi
-}
-
-# Used only in unattended setup
-# If there is already the adListFile, we keep it, else we create it using all default lists
-installDefaultBlocklists() {
-    # In unattended setup, could be useful to use userdefined blocklist.
-    # If this file exists, we avoid overriding it.
-    if [[ -f "${adlistFile}" ]]; then
-        return
-    fi
-    echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" >>"${adlistFile}"
 }
 
 move_old_dnsmasq_ftl_configs() {
@@ -1289,17 +1306,18 @@ installScripts() {
         # move into the directory
         cd "${PI_HOLE_LOCAL_REPO}"
         # Install the scripts by:
-        #  -o setting the owner to the user
+        #  -o setting the owner to root. Root runs these scripts, so no other account may own them:
+        #     $USER is not always root here (e.g. after su without -)
         #  -Dm755 create all leading components of destination except the last, then copy the source to the destination and setting the permissions to 755
         #
         # This first one is the directory
-        install -o "${USER}" -Dm755 -d "${PI_HOLE_INSTALL_DIR}"
+        install -o root -Dm755 -d "${PI_HOLE_INSTALL_DIR}"
         # The rest are the scripts Pi-hole needs
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_INSTALL_DIR}" gravity.sh
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_INSTALL_DIR}" ./advanced/Scripts/*.sh
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_INSTALL_DIR}" ./automated\ install/uninstall.sh
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_INSTALL_DIR}" ./advanced/Scripts/COL_TABLE
-        install -o "${USER}" -Dm755 -t "${PI_HOLE_BIN_DIR}" pihole
+        install -o root -Dm755 -t "${PI_HOLE_INSTALL_DIR}" gravity.sh
+        install -o root -Dm755 -t "${PI_HOLE_INSTALL_DIR}" ./advanced/Scripts/*.sh
+        install -o root -Dm755 -t "${PI_HOLE_INSTALL_DIR}" ./automated\ install/uninstall.sh
+        install -o root -Dm755 -t "${PI_HOLE_INSTALL_DIR}" ./advanced/Scripts/COL_TABLE
+        install -o root -Dm755 -t "${PI_HOLE_BIN_DIR}" pihole
         install -Dm644 ./advanced/bash-completion/pihole.bash /etc/bash_completion.d/pihole
         install -Dm644 ./advanced/bash-completion/pihole-ftl.bash /etc/bash_completion.d/pihole-FTL
         printf "%b  %b %s\\n" "${OVER}" "${TICK}" "${str}"
@@ -1327,6 +1345,10 @@ installConfigs() {
             return 1
         fi
     fi
+
+    # Every service hands FTL its capabilities at start. File capabilities on
+    # the binary would apply to every user running it, so remove any left over
+    setcap -r /usr/bin/pihole-FTL 2>/dev/null || true
 
     # Install pihole-FTL systemd or init.d service, based on whether systemd is the init system or not
     if ps -p 1 -o comm= | grep -q systemd; then
@@ -1606,7 +1628,7 @@ installCron() {
     fi
 }
 
-# Gravity is a very important script as it aggregates all of the domains into a single HOSTS formatted list,
+# Gravity is a very important script as it aggregates all of the domains into a single database
 # which is what Pi-hole needs to begin blocking ads
 runGravity() {
     # gravity.sh drops to the pihole user itself
@@ -1987,12 +2009,16 @@ clone_or_reset_repos() {
                 printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${PI_HOLE_LOCAL_REPO}" "${COL_NC}"
                 exit 1
             }
-        # Reset the Web repo
-        resetRepo "${webInterfaceDir}" ||
-            {
-                printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${webInterfaceDir}" "${COL_NC}"
-                exit 1
-            }
+        # Reset the Web repo, if the configured path is one
+        if is_web_interface_repo "${webInterfaceDir}"; then
+            resetRepo "${webInterfaceDir}" ||
+                {
+                    printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${webInterfaceDir}" "${COL_NC}"
+                    exit 1
+                }
+        else
+            printf "  %b Not resetting %s: it is not a root-owned checkout of %s\\n" "${CROSS}" "${webInterfaceDir}" "${webInterfaceGitUrl}"
+        fi
     # Otherwise, a fresh installation is happening
     else
         # so get git files for Core
@@ -2548,9 +2574,6 @@ main() {
         setLogging
         # Let the user decide the FTL privacy level
         setPrivacyLevel
-    else
-        # Setup adlist file if not exists
-        installDefaultBlocklists
     fi
     # Download or reset the appropriate git repos depending on the 'repair' flag
     clone_or_reset_repos
@@ -2605,7 +2628,13 @@ main() {
     # but before starting or resttarting the ftl service
     disable_resolved_stublistener
 
-    if [[ "${fresh_install}" == false ]]; then
+    # Creating/updating gravity database needs pihole-FTL installed
+    if [[ "${fresh_install}" == true ]]; then
+        # Create and update gravity database on new installs
+        /opt/pihole/gravity.sh --newdb
+        # add chosen blocklists to the adlist table
+        /opt/pihole/gravity.sh --addadlist "${BLOCKLISTS[@]}"
+    else
         # Check if gravity database needs to be upgraded. If so, do it without rebuilding
         # gravity altogether. This may be a very long running task needlessly blocking
         # the update process.

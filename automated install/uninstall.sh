@@ -69,13 +69,11 @@ removeWebInterface() {
     local dir="${ADMIN_INTERFACE_DIR:-/var/www/html/admin/}"
     dir="${dir%/}"
     echo -ne "  ${INFO} Removing Web Interface..."
-    if [[ -d "${dir}" && ! -L "${dir}" ]] && \
-        [[ "$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null)" == "$(realpath "${dir}")" ]] && \
-        [[ "$(git -C "${dir}" remote get-url origin 2>/dev/null)" == "${webInterfaceGitUrl}" ]]; then
+    if is_web_interface_repo "${dir}"; then
         rm -rf "${dir}" &> /dev/null
         echo -e "${OVER}  ${TICK} Removed Web Interface"
     else
-        echo -e "${OVER}  ${CROSS} Not removing ${dir}: it is not a checkout of ${webInterfaceGitUrl}"
+        echo -e "${OVER}  ${CROSS} Not removing ${dir}: it is not a root-owned checkout of ${webInterfaceGitUrl}"
     fi
 }
 
@@ -102,7 +100,7 @@ removeFTL() {
         rm -f /etc/systemd/system/pihole-FTL.service &> /dev/null
         if [[ -d '/etc/systemd/system/pihole-FTL.service.d' ]]; then
             read -rp "  ${QST} FTL service override directory /etc/systemd/system/pihole-FTL.service.d detected. Do you wish to remove this from your system? [y/N] " answer
-            case $answer in
+            case ${answer} in
                 [yY]*)
                     echo -ne "  ${INFO} Removing /etc/systemd/system/pihole-FTL.service.d..."
                     rm -R /etc/systemd/system/pihole-FTL.service.d &> /dev/null

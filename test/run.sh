@@ -112,8 +112,12 @@ SUITE_1=(
     test_network.bats
     test_utils.bats
     test_gravity.bats
+    test_list.bats
     test_symlink_safety.bats
+    test_updatecheck.bats
     test_logflush.bats
+    test_tail.bats
+    test_capabilities.bats
 )
 [[ "${DISTRO_FAMILY}" == "rhel" ]] && SUITE_1+=(test_selinux.bats)
 
@@ -174,7 +178,8 @@ run_suite() {
 
     printf '\n=== Suite: %s ===\n' "${label}"
 
-    "${RUNTIME}" run --rm -t "${IMAGE_TAG}" \
+    # The SysV service only starts pihole-FTL with all capabilities it needs
+    "${RUNTIME}" run --rm -t --cap-add NET_ADMIN --cap-add SYS_NICE "${IMAGE_TAG}" \
         bash -euo pipefail -c '
             cd /etc/.pihole/test
             exec libs/bats/bin/bats "$@"
