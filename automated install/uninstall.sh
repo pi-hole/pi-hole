@@ -73,7 +73,7 @@ removeWebInterface() {
         rm -rf "${dir}" &> /dev/null
         echo -e "${OVER}  ${TICK} Removed Web Interface"
     else
-        echo -e "${OVER}  ${CROSS} Not removing ${dir}: it is not a checkout of ${webInterfaceGitUrl}"
+        echo -e "${OVER}  ${CROSS} Not removing ${dir}: it is not a root-owned checkout of ${webInterfaceGitUrl}"
     fi
 }
 
