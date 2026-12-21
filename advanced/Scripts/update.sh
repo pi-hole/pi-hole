@@ -141,6 +141,7 @@ main() {
     if ! is_web_interface_repo "${ADMIN_INTERFACE_DIR}" ; then
         echo -e "\\n  ${COL_RED}Error: Web Admin repo is missing from system!"
         echo -e "  ${ADMIN_INTERFACE_DIR} is not a root-owned checkout of ${ADMIN_INTERFACE_GIT_URL}"
+        echo -e "  Reason: ${WEB_REPO_PROBLEM}"
         echo -e "  Please re-run install script from https://pi-hole.net${COL_NC}"
         exit 1;
     fi
