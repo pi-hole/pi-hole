@@ -560,7 +560,8 @@ make_repo_with_origin() {
     ln -s "${BATS_TEST_TMPDIR}/web" "${BATS_TEST_TMPDIR}/link"
 
     make_repo_with_origin "${BATS_TEST_TMPDIR}/nosuffix" https://github.com/pi-hole/web
-    for dir in web web/ adminlte nosuffix; do
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/lowercase" https://github.com/pi-hole/adminlte
+    for dir in web web/ adminlte nosuffix lowercase; do
         run bash -c "source /opt/pihole/basic-install.sh; is_web_interface_repo '${BATS_TEST_TMPDIR}/${dir}'"
         assert_success
     done

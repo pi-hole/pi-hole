@@ -622,7 +622,8 @@ is_root_owned_repo() {
 # Whether a directory is a checkout of the Pi-hole web interface: root-owned
 # (see is_root_owned_repo), the top level of a git working tree, and cloned from
 # the web repository (or from its old name, which installs before v5.17.2 still
-# have as origin). A trailing slash or .git on the origin URL does not matter.
+# have as origin). Case, a trailing slash and a .git suffix on the origin URL do
+# not matter.
 # The web interface path comes from pihole.toml, which the pihole user
 # controls, so root must check this before resetting, updating or deleting it.
 # Otherwise that user could point it at any other root-owned git working tree,
@@ -636,10 +637,12 @@ is_web_interface_repo() {
         return 1
     fi
     origin="$(git -C "${directory}" remote get-url origin 2>/dev/null)"
+    # GitHub ignores case in the owner and repository name, and a trailing slash
+    # or .git
     origin="${origin%/}"
     origin="${origin%.git}"
-    case "${origin}.git" in
-        "${webInterfaceGitUrl}"|"https://github.com/pi-hole/AdminLTE.git") return 0 ;;
+    case "${origin,,}.git" in
+        "${webInterfaceGitUrl,,}"|"https://github.com/pi-hole/adminlte.git") return 0 ;;
         *)
             WEB_REPO_PROBLEM="its origin is '$(git -C "${directory}" remote get-url origin 2>/dev/null)', not ${webInterfaceGitUrl}"
             return 1
