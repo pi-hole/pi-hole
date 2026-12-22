@@ -590,41 +590,63 @@ resetRepo() {
     return 0
 }
 
+# Why the last is_root_owned_repo or is_web_interface_repo call failed, for
+# callers to show the user
+WEB_REPO_PROBLEM=""
+
 # Whether root may run git in a directory named in pihole.toml, which the pihole
 # user controls: it and its .git are root-owned and not group- or world-writable,
 # and no directory above it is a symlink or lets that user swap it before git runs.
+# On failure, WEB_REPO_PROBLEM says which of these it was.
 is_root_owned_repo() {
     local directory dir
+    WEB_REPO_PROBLEM=""
     directory="$(tr -s / <<< "${1}")"
     directory="${directory%/}"
-    [[ "${directory}" == /* ]] || return 1
+    [[ "${directory}" == /* ]] || { WEB_REPO_PROBLEM="${directory} is not an absolute path"; return 1; }
     for dir in "${directory}" "${directory}/.git"; do
-        [[ -d "${dir}" && ! -L "${dir}" && -O "${dir}" ]] || return 1
-        [[ -n "$(find "${dir}" -maxdepth 0 ! -perm /022 2>/dev/null)" ]] || return 1
+        [[ -d "${dir}" ]] || { WEB_REPO_PROBLEM="${dir} does not exist or is not a directory"; return 1; }
+        [[ ! -L "${dir}" ]] || { WEB_REPO_PROBLEM="${dir} is a symlink"; return 1; }
+        [[ -O "${dir}" ]] || { WEB_REPO_PROBLEM="${dir} is owned by $(stat -c %U "${dir}"), not root"; return 1; }
+        [[ -n "$(find "${dir}" -maxdepth 0 ! -perm /022 2>/dev/null)" ]] || { WEB_REPO_PROBLEM="${dir} is group- or world-writable (mode $(stat -c %a "${dir}"))"; return 1; }
     done
     dir="${directory}"
     while dir="${dir%/*}"; [[ -n "${dir}" ]]; do
-        [[ ! -L "${dir}" && "$(stat -c %U "${dir}")" != "pihole" ]] || return 1
+        [[ ! -L "${dir}" ]] || { WEB_REPO_PROBLEM="${dir}, above the web interface directory, is a symlink"; return 1; }
+        [[ "$(stat -c %U "${dir}")" != "pihole" ]] || { WEB_REPO_PROBLEM="${dir}, above the web interface directory, is owned by the pihole user"; return 1; }
         # In a sticky directory such as /tmp it can only rename its own entries
-        [[ -k "${dir}" ]] || as_pihole test ! -w "${dir}" 2>/dev/null || return 1
+        [[ -k "${dir}" ]] || as_pihole test ! -w "${dir}" 2>/dev/null || { WEB_REPO_PROBLEM="${dir}, above the web interface directory, is writable by the pihole user"; return 1; }
     done
 }
 
 # Whether a directory is a checkout of the Pi-hole web interface: root-owned
 # (see is_root_owned_repo), the top level of a git working tree, and cloned from
 # the web repository (or from its old name, which installs before v5.17.2 still
-# have as origin).
+# have as origin). Case, a trailing slash and a .git suffix on the origin URL do
+# not matter.
 # The web interface path comes from pihole.toml, which the pihole user
 # controls, so root must check this before resetting, updating or deleting it.
 # Otherwise that user could point it at any other root-owned git working tree,
 # such as /etc under etckeeper (GHSA-v533-5hm8-mf45).
+# On failure, WEB_REPO_PROBLEM says why.
 is_web_interface_repo() {
-    local directory="${1%/}"
+    local directory="${1%/}" origin
     is_root_owned_repo "${directory}" || return 1
-    [[ "$(git -C "${directory}" rev-parse --show-toplevel 2>/dev/null)" == "$(realpath "${directory}")" ]] || return 1
-    case "$(git -C "${directory}" remote get-url origin 2>/dev/null)" in
-        "${webInterfaceGitUrl}"|"https://github.com/pi-hole/AdminLTE.git") return 0 ;;
-        *) return 1 ;;
+    if [[ "$(git -C "${directory}" rev-parse --show-toplevel 2>/dev/null)" != "$(realpath "${directory}")" ]]; then
+        WEB_REPO_PROBLEM="${directory} is not the top level of a git checkout"
+        return 1
+    fi
+    origin="$(git -C "${directory}" remote get-url origin 2>/dev/null)"
+    # GitHub ignores case in the owner and repository name, and a trailing slash
+    # or .git
+    origin="${origin%/}"
+    origin="${origin%.git}"
+    case "${origin,,}.git" in
+        "${webInterfaceGitUrl,,}"|"https://github.com/pi-hole/adminlte.git") return 0 ;;
+        *)
+            WEB_REPO_PROBLEM="its origin is '$(git -C "${directory}" remote get-url origin 2>/dev/null)', not ${webInterfaceGitUrl}"
+            return 1
+            ;;
     esac
 }
 
@@ -2017,7 +2039,7 @@ clone_or_reset_repos() {
                     exit 1
                 }
         else
-            printf "  %b Not resetting %s: it is not a root-owned checkout of %s\\n" "${CROSS}" "${webInterfaceDir}" "${webInterfaceGitUrl}"
+            printf "  %b Not resetting %s: it is not a root-owned checkout of %s (%s)\\n" "${CROSS}" "${webInterfaceDir}" "${webInterfaceGitUrl}" "${WEB_REPO_PROBLEM}"
         fi
     # Otherwise, a fresh installation is happening
     else

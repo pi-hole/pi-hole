@@ -559,7 +559,9 @@ make_repo_with_origin() {
     mkdir -p "${BATS_TEST_TMPDIR}/web/sub" "${BATS_TEST_TMPDIR}/plain"
     ln -s "${BATS_TEST_TMPDIR}/web" "${BATS_TEST_TMPDIR}/link"
 
-    for dir in web web/ adminlte; do
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/nosuffix" https://github.com/pi-hole/web
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/lowercase" https://github.com/pi-hole/adminlte
+    for dir in web web/ adminlte nosuffix lowercase; do
         run bash -c "source /opt/pihole/basic-install.sh; is_web_interface_repo '${BATS_TEST_TMPDIR}/${dir}'"
         assert_success
     done
@@ -567,6 +569,16 @@ make_repo_with_origin() {
         run bash -c "source /opt/pihole/basic-install.sh; is_web_interface_repo '${BATS_TEST_TMPDIR}/${dir}'"
         assert_failure
     done
+}
+
+@test "is_web_interface_repo says why it rejected a directory" {
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/etc" https://example.com/etc.git
+    run bash -c "source /opt/pihole/basic-install.sh; is_web_interface_repo '${BATS_TEST_TMPDIR}/etc' || true; echo \"\${WEB_REPO_PROBLEM}\""
+    assert_output --partial "its origin is 'https://example.com/etc.git'"
+
+    mkdir -p "${BATS_TEST_TMPDIR}/plain"
+    run bash -c "source /opt/pihole/basic-install.sh; is_web_interface_repo '${BATS_TEST_TMPDIR}/plain' || true; echo \"\${WEB_REPO_PROBLEM}\""
+    assert_output --partial "does not exist or is not a directory"
 }
 
 # A pihole-FTL stand-in whose pihole.toml names the given directory as the web
