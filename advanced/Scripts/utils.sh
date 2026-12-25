@@ -34,7 +34,7 @@ addOrEditKeyValPair() {
     # Key already exists in file, modify the value
     sed -i "/^${key}=/c\\${key}=${value}" "${file}"
   else
-    # Key does not already exist, add it and it's value
+    # Key does not already exist, add it and its value
     echo "${key}=${value}" >> "${file}"
   fi
 }
