@@ -125,6 +125,25 @@ getFTLConfigValue(){
   pihole-FTL --config -q "${1}" | cat
 }
 
+# Strict configuration retrieval for callers that handle failures explicitly.
+# The legacy getter remains unchanged until its callers are migrated.
+getFTLConfigValueStrict() (
+  # Use non-quiet mode so Boolean false is a successful read.
+  # Capture output to avoid terminal colors and preserve FTL's exit status.
+  status=0
+
+  output=$(
+    status=0
+    pihole-FTL --config "${1}" || status=$?
+    # Preserve trailing newlines through command substitution.
+    printf '.'
+    exit "${status}"
+  ) || status=$?
+
+  printf '%s' "${output%.}" || status=$?
+  exit "${status}"
+)
+
 #######################
 # sets value in FTLs config file using pihole-FTL --config
 #
