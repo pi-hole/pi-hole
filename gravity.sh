@@ -688,7 +688,9 @@ gravity_DownloadBlocklistFromUrl() {
       fi
       ;;
     "NULL" | *)
-      if [[ $(dig "${domain}" +short | grep "0.0.0.0" -c) -ge 1 ]]; then
+      # Match the whole line literally: the answer may include RRSIG records,
+      # whose timestamps can match "0.0.0.0" when used as a regex
+      if [[ $(dig "${domain}" +short | grep -cxF "0.0.0.0") -ge 1 ]]; then
         blocked=true
       fi
       ;;
