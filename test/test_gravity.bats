@@ -165,6 +165,38 @@ teardown() {
     refute_output --partial "${CROSS}"
 }
 
+@test "Gravity stops on a list parser failure and keeps the current database" {
+    run bash -c '
+        echo "keep.example" > /etc/pihole/localAdlist.txt
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist "file:///etc/pihole/localAdlist.txt"
+        pihole -g > /dev/null
+
+        real_ftl=$(command -v pihole-FTL)
+        shimdir=$(mktemp -d)
+        printf "%s\n" \
+            "#!/bin/bash" \
+            "if [[ \"\${2:-}\" == parseList ]]; then exit 42; fi" \
+            "exec \"${real_ftl}\" \"\$@\"" \
+            > "${shimdir}/pihole-FTL"
+        chmod 755 "${shimdir}" "${shimdir}/pihole-FTL"
+
+        PATH="${shimdir}:${PATH}" pihole -g
+        status=$?
+        rm -rf "${shimdir}"
+        exit "${status}"
+    '
+
+    assert_failure 1
+    assert_line --partial "${CROSS} Unable to parse list /etc/pihole/listsCache/"
+    refute_line --partial "${TICK} Done."
+    assert_file_not_exists /etc/pihole/gravity.db_temp
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_success
+    assert_output "keep.example"
+}
+
 @test "Gravity fails to download invalid protocol" {
     run bash -c '
         /opt/pihole/gravity.sh --newdb
