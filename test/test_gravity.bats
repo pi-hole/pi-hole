@@ -534,6 +534,29 @@ teardown() {
     assert_line --partial "${TICK} Done."
 }
 
+@test "Gravity does not take an RRSIG record for a blocked list domain" {
+    # A fake dig answers with an address and an unrequested RRSIG, like a resolver
+    # that always returns DNSSEC records. The expiration timestamp contains
+    # 0106040, which matches 0.0.0.0 if the dots are not taken literally
+    run bash -c "
+        mkdir -p /tmp/fakedig
+        printf '%s\n' '#!/bin/bash' \
+            'echo 192.0.2.10' \
+            'echo \"A 8 2 3600 20270106040433 20261207040433 23854 example.com. c2lnbmF0dXJl\"' > /tmp/fakedig/dig
+        chmod 755 /tmp/fakedig /tmp/fakedig/dig
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'https://signed.example.com/list.txt'
+        PATH=\"/tmp/fakedig:\${PATH}\" pihole -g
+    "
+    rm -rf /tmp/fakedig
+    assert_success
+    assert_line --partial "${INFO} Target: https://signed.example.com/list.txt"
+    refute_line --partial "is blocked by one of your lists"
+    # The download itself is attempted, it fails because the host does not exist
+    assert_line --partial "Retrieval failed"
+    assert_line --partial "${TICK} Done."
+}
+
 @test "Gravity takes over list changes for a custom database path with single quotes" {
     # The quotes have to stay part of one SQL string literal when the resync attaches the live database
     local gravityDir="/tmp/pi'hole's'gravity"
