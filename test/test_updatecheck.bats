@@ -136,3 +136,38 @@ GITHUB_FTL_HASH"
     assert_file_contains /etc/pihole/versions "^DOCKER_VERSION=beta-v7$"
     assert_file_contains /etc/pihole/versions "^GITHUB_DOCKER_VERSION=null$"
 }
+
+@test "updatecheck.sh retries a remote version lookup that failed while running concurrently" {
+    mkdir -p "${BATS_TEST_TMPDIR}/retry"
+
+    cat > "${BATS_TEST_TMPDIR}/shim/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    */repos/pi-hole/pi-hole/*) repo=pi-hole ;;
+    */repos/pi-hole/web/*) repo=web ;;
+    */repos/pi-hole/FTL/*) repo=FTL ;;
+    *) exit 1 ;;
+esac
+
+# Fail the first call for each repository, like a burst of concurrent HTTPS
+# requests on a slow device, and answer the sequential retry.
+marker="${RETRY_DIR}/${repo}"
+if ( set -C; : > "${marker}" ) 2>/dev/null; then
+    exit 55
+fi
+
+case "${repo}" in
+    FTL) echo '{"tag_name":"v6.9"}' ;;
+    web) echo '{"tag_name":"v7.8"}' ;;
+    *)   echo '{"tag_name":"v5.4"}' ;;
+esac
+EOF
+    chmod +x "${BATS_TEST_TMPDIR}/shim/curl"
+
+    RETRY_DIR="${BATS_TEST_TMPDIR}/retry" PATH="${BATS_TEST_TMPDIR}/shim:${PATH}" run /opt/pihole/updatecheck.sh
+    assert_success
+
+    assert_file_contains /etc/pihole/versions "^GITHUB_CORE_VERSION=v5.4$"
+    assert_file_contains /etc/pihole/versions "^GITHUB_WEB_VERSION=v7.8$"
+    assert_file_contains /etc/pihole/versions "^GITHUB_FTL_VERSION=v6.9$"
+}
