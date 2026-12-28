@@ -439,6 +439,40 @@ teardown() {
     assert_file_not_exists /etc/pihole/gravity_backups/gravity.db.new
 }
 
+@test "Gravity keeps the old tables and takes over late changes even with little space" {
+    # Report no room for a full backup. Make an edit as the small backup is published.
+    # shellcheck disable=SC2016 # Expand the function arguments inside the child shell.
+    run env EDIT="INSERT INTO domainlist (type, domain) VALUES (1, 'late.example.test');" bash -c '
+        cd /etc/pihole || exit 1
+        rm -rf gravity_backups
+        pihole -g >/dev/null
+        stat() {
+            if [[ "$1" == "-f" ]]; then echo 0; else command stat "$@"; fi
+        }
+        mv() {
+            command mv "$@" || return 1
+            if [[ "$2" == */gravity_backups/gravity.db.1 ]]; then
+                pihole-FTL sqlite3 /etc/pihole/gravity.db "$EDIT"
+            fi
+        }
+        export -f stat mv
+        exec 8<gravity.db
+        /opt/pihole/gravity.sh
+        cat <&8 > "$1"
+    ' _ "${BATS_TEST_TMPDIR}/old.db"
+    assert_success
+    assert_line --partial "${TICK} Done."
+    refute_line --partial "Unable to"
+    assert_file_not_exists /etc/pihole/gravity_old.db
+
+    run pihole-FTL sqlite3 "${BATS_TEST_TMPDIR}/old.db" "SELECT count(*) FROM gravity;"
+    assert_output "0"
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM domainlist;"
+    assert_output "late.example.test"
+    run pihole-FTL sqlite3 /etc/pihole/gravity_backups/gravity.db.1 "SELECT count(*) FROM domainlist;"
+    assert_output "0"
+}
+
 @test "Gravity does not start while another gravity run holds the lock" {
     # Hold the lock on another file descriptor, like a concurrent gravity run would
     run bash -c "
