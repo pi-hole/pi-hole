@@ -649,7 +649,8 @@ gravity_DownloadBlocklistFromUrl() {
       # file is created and can later be used consistently.
       modifiedOptions=("${modifiedOptions[@]}" --etag-save "${saveLocation}".etag)
 
-      if [[ -f "${saveLocation}.etag" ]]; then
+      # "Not modified" is only useful if we still have the list
+      if [[ -s "${saveLocation}" && -f "${saveLocation}.etag" ]]; then
         # This option makes a conditional HTTP request for the specific ETag read
         # from the given file by sending a custom If-None-Match header using the
         # stored ETag. This way, the server will only send the file if it has
@@ -660,7 +661,7 @@ gravity_DownloadBlocklistFromUrl() {
 
     # Add If-Modified-Since header to the request if we did already download the
     # file once
-    if [[ -f "${saveLocation}" ]]; then
+    if [[ -s "${saveLocation}" ]]; then
       # Request a file that has been modified later than the given time and
       # date. We provide a file here which makes curl use the modification
       # timestamp (mtime) of this file.
@@ -896,6 +897,10 @@ gravity_DownloadBlocklistFromUrl() {
 
   # Do we need to fall back to a cached list (if available)?
   if [[ "${done}" != "true" ]]; then
+    # curl may have saved the ETag of the response we could not use. It does not
+    # belong to the cached list, the next run has to download the list again
+    rm -f "${saveLocation}.etag"
+
     # Determine if cached list has read permission
     if [[ -r "${saveLocation}" ]]; then
       echo -e "  ${CROSS} List download failed: ${COL_GREEN}using previously cached list${COL_NC}"

@@ -153,6 +153,68 @@ teardown() {
 
 }
 
+# Run gravity with a remote list, a stub replaces the download
+gravity_with_curl_stub() {
+    # Expanded in the child shell
+    # shellcheck disable=SC2016
+    env LIST="${1}" STUB="${2}" bash -c '
+        dig() { echo 192.0.2.1; }
+        curl() {
+            [[ "$1" == "--connect-timeout" ]] || { command curl "$@"; return; }
+            local output="${*: -1}"
+            eval "${STUB}"
+        }
+        export -f dig curl
+        pihole -g
+    '
+}
+
+@test "Gravity downloads the full list when the cached copy is empty" {
+    local list=/etc/pihole/listsCache/list.1.cache.example.com.domains
+    /opt/pihole/gravity.sh --newdb
+    /opt/pihole/gravity.sh --addadlist 'https://cache.example.com/list'
+    mkdir -p /etc/pihole/listsCache
+    : > "${list}"
+    echo '"old"' > "${list}.etag"
+    chown -R pihole:pihole /etc/pihole/listsCache
+
+    # shellcheck disable=SC2016
+    run gravity_with_curl_stub "${list}" '
+        if [[ " $* " == *" --etag-compare "* || " $* " == *" -z "* ]]; then echo "304;"; return; fi
+        echo full.example.com > "${output}"
+        echo "200;"
+    '
+    assert_success
+    assert_line --partial "Retrieval successful"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT domain FROM gravity;'
+    assert_output "full.example.com"
+}
+
+@test "Gravity drops the ETag of a download it could not use" {
+    local list=/etc/pihole/listsCache/list.1.cache.example.com.domains
+    /opt/pihole/gravity.sh --newdb
+    /opt/pihole/gravity.sh --addadlist 'https://cache.example.com/list'
+    mkdir -p /etc/pihole/listsCache
+
+    # An empty reply and an aborted transfer, curl saved the new ETag in both cases
+    local result
+    for result in 'echo "200;"' 'echo "200;transfer closed"; return 18'; do
+        echo cached.example.com > "${list}"
+        echo '"old"' > "${list}.etag"
+        chown -R pihole:pihole /etc/pihole/listsCache
+
+        # shellcheck disable=SC2016
+        run gravity_with_curl_stub "${list}" 'echo new > "${LIST}.etag"; '"${result}"
+        assert_success
+        assert_line --partial "using previously cached list"
+        assert_file_not_exists "${list}.etag"
+
+        run pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT domain FROM gravity;'
+        assert_output "cached.example.com"
+    done
+}
+
 @test "Local adlist is successfully added to gravity database" {
     run bash -c "
         echo -e 'badsite.com\nadsite.com\n||subdomain.domain.tld^\nstrange..domain..com' > /etc/pihole/localAdlist.txt
