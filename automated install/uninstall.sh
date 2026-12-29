@@ -67,13 +67,11 @@ removeWebInterface() {
     local dir="${ADMIN_INTERFACE_DIR:-/var/www/html/admin/}"
     dir="${dir%/}"
     echo -ne "  ${INFO} Removing Web Interface..."
-    if [[ -d "${dir}" && ! -L "${dir}" ]] && \
-        [[ "$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null)" == "$(realpath "${dir}")" ]] && \
-        [[ "$(git -C "${dir}" remote get-url origin 2>/dev/null)" == "${PI_HOLE_GIT_ADMIN_URL}" ]]; then
+    if is_web_interface_repo "${dir}"; then
         rm -rf "${dir}" &> /dev/null
         echo -e "${OVER}  ${TICK} Removed Web Interface"
     else
-        echo -e "${OVER}  ${CROSS} Not removing ${dir}: it is not a checkout of ${PI_HOLE_GIT_ADMIN_URL}"
+        echo -e "${OVER}  ${CROSS} Not removing ${dir}: it is not a root-owned checkout of ${PI_HOLE_GIT_ADMIN_URL}"
     fi
 }
 

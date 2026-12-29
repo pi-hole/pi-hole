@@ -25,6 +25,7 @@ source "${PI_HOLE_GIT_DIR}/automated install/basic-install.sh"
 source "${PI_HOLE_SCRIPT_DIR}/utils.sh"
 
 # is_repo() sourced from basic-install.sh
+# is_web_interface_repo() sourced from basic-install.sh
 # make_repo() sourced from basic-install.sh
 # update_repo() source from basic-install.sh
 # getGitFiles() sourced from basic-install.sh
@@ -132,8 +133,12 @@ main() {
         echo -e "  ${INFO} Pi-hole Core:\\t${COL_GREEN}up to date${COL_NC}"
     fi
 
-    if ! is_repo "${ADMIN_INTERFACE_DIR}" ; then
+    # The path comes from pihole.toml, so only run git in it if it is the web
+    # interface (see is_web_interface_repo)
+    if ! is_web_interface_repo "${ADMIN_INTERFACE_DIR}" ; then
         echo -e "\\n  ${COL_RED}Error: Web Admin repo is missing from system!"
+        echo -e "  ${ADMIN_INTERFACE_DIR} is not a root-owned checkout of ${PI_HOLE_GIT_ADMIN_URL}"
+        echo -e "  Reason: ${WEB_REPO_PROBLEM}"
         echo -e "  Please re-run install script from https://pi-hole.net${COL_NC}"
         exit 1;
     fi
