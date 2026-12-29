@@ -82,6 +82,50 @@ list_fn() {
     assert_output "  [i] No domains found in the exact allowlist"
 }
 
+@test "list.sh prints both successful and failed items in a mixed batch" {
+    cat > "${BATS_TEST_TMPDIR}/answer.json" <<'JSON'
+{"processed": {"success": [{"item":"new.example"}], "errors": [
+    {"item":"first.example","error":"The item is already present"},
+    {"item":"second.example","error":"UNIQUE constraint failed: domainlist.domain, domainlist.type"}
+]}}
+JSON
+    list_fn AddDomain
+    assert_success
+    assert_line --index 1 "    - <B>new.example</N>"
+    assert_line --index 2 "  [x] Failed to add 2 domain(s):"
+    assert_line --index 3 "    - <B>first.example</N>"
+    assert_line --index 4 "      The item is already present"
+    assert_line --index 5 "    - <B>second.example</N>"
+    assert_line --index 6 "      Domain already in the specified list"
+}
+
+@test "list.sh reports a rejected batch even without per-item results" {
+    echo '{"error":{"message":"Could not add to gravity database","hint":"database is locked"}}' > "${BATS_TEST_TMPDIR}/answer.json"
+    list_fn AddDomain
+    assert_failure 1
+    assert_output --partial "Failed to add domain(s): database is locked"
+}
+
+@test "list.sh accepts a domain that is already on the list" {
+    echo '{"error":{"message":"Could not add to gravity database","hint":"The item is already present"}}' > "${BATS_TEST_TMPDIR}/answer.json"
+    list_fn AddDomain
+    assert_success
+    assert_output "  [ok] Domain(s) already on the exact allowlist"
+}
+
+@test "list.sh reports a failed removal" {
+    # RemoveDomain asks for the HTTP status, which is appended to the answer
+    printf '{"error":{"key":"database_error","message":"Could not remove domain","hint":null}}500' > "${BATS_TEST_TMPDIR}/answer.json"
+    list_fn RemoveDomain
+    assert_failure 1
+    assert_output --partial "Could not remove domain"
+
+    printf 204 > "${BATS_TEST_TMPDIR}/answer.json"
+    list_fn RemoveDomain
+    assert_success
+    assert_output --partial "Domain(s) removed"
+}
+
 @test "list.sh lists every domain it added" {
     echo '{"processed": {"success": [{"item": "a.example.com"}, {"item": "b.example.com"}], "errors": []}}' > "${BATS_TEST_TMPDIR}/answer.json"
 

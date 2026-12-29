@@ -66,8 +66,7 @@ SetWebPassword() {
 }
 
 listFunc() {
-  "${PI_HOLE_SCRIPT_DIR}"/list.sh "$@"
-  exit 0
+  exec "${PI_HOLE_SCRIPT_DIR}"/list.sh "$@"
 }
 
 debugFunc() {
