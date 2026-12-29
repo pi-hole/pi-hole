@@ -22,27 +22,25 @@ fi
 
 PI_HOLE_SCRIPT_DIR="/opt/pihole"
 # Source utils.sh for GetFTLConfigValue
-utilsfile="${PI_HOLE_SCRIPT_DIR}/utils.sh"
 # shellcheck source=./advanced/Scripts/utils.sh
-. "${utilsfile}"
+source "${PI_HOLE_SCRIPT_DIR}/utils.sh"
 
-coltable="${PI_HOLE_SCRIPT_DIR}/COL_TABLE"
 # shellcheck source=./advanced/Scripts/COL_TABLE
-. "${coltable}"
-# shellcheck source=./advanced/Scripts/database_migration/gravity-db.sh
-. "/etc/.pihole/advanced/Scripts/database_migration/gravity-db.sh"
+source "${PI_HOLE_SCRIPT_DIR}/COL_TABLE"
 
 basename="pihole"
 PIHOLE_COMMAND="/usr/local/bin/${basename}"
 
 piholeDir="/etc/${basename}"
 
-piholeGitDir="/etc/.pihole"
+PI_HOLE_GIT_DIR="/etc/.pihole"
 GRAVITYDB=$(getFTLConfigValue files.gravity)
 GRAVITY_TMPDIR=$(getFTLConfigValue files.gravity_tmp)
-gravityDBschema="${piholeGitDir}/advanced/Templates/gravity.db.sql"
-gravityDBcopy="${piholeGitDir}/advanced/Templates/gravity_copy.sql"
-gravityDBresync="${piholeGitDir}/advanced/Templates/gravity_resync.sql"
+gravityDBschema="${PI_HOLE_GIT_DIR}/advanced/Templates/gravity.db.sql"
+gravityDBcopy="${PI_HOLE_GIT_DIR}/advanced/Templates/gravity_copy.sql"
+gravityDBresync="${PI_HOLE_GIT_DIR}/advanced/Templates/gravity_resync.sql"
+# shellcheck source=./advanced/Scripts/database_migration/gravity-db.sh
+source "${PI_HOLE_GIT_DIR}/advanced/Scripts/database_migration/gravity-db.sh"
 
 domainsExtension="domains"
 curl_connect_timeout=10

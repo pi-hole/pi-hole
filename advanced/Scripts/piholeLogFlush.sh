@@ -8,14 +8,14 @@
 # This file is copyright under the latest version of the EUPL.
 # Please see LICENSE file for your rights under this license.
 
-colfile="/opt/pihole/COL_TABLE"
-# shellcheck source="./advanced/Scripts/COL_TABLE"
-source ${colfile}
-
+readonly PI_HOLE_LOG_DIR="/var/log/pihole"
 PI_HOLE_SCRIPT_DIR="/opt/pihole"
-utilsfile="${PI_HOLE_SCRIPT_DIR}/utils.sh"
+
 # shellcheck source="./advanced/Scripts/utils.sh"
-source "${utilsfile}"
+source "${PI_HOLE_SCRIPT_DIR}/utils.sh"
+
+# shellcheck source="./advanced/Scripts/COL_TABLE"
+source "${PI_HOLE_SCRIPT_DIR}/COL_TABLE"
 
 # Source api functions
 # shellcheck source="./advanced/Scripts/api.sh"
@@ -24,15 +24,15 @@ source "${utilsfile}"
 # Determine log file location
 LOGFILE=$(getFTLConfigValue "files.log.dnsmasq")
 if [ -z "${LOGFILE}" ]; then
-    LOGFILE="/var/log/pihole/pihole.log"
+    LOGFILE="${PI_HOLE_LOG_DIR}/pihole.log"
 fi
 FTLFILE=$(getFTLConfigValue "files.log.ftl")
 if [ -z "${FTLFILE}" ]; then
-    FTLFILE="/var/log/pihole/FTL.log"
+    FTLFILE="${PI_HOLE_LOG_DIR}/FTL.log"
 fi
 WEBFILE=$(getFTLConfigValue "files.log.webserver")
 if [ -z "${WEBFILE}" ]; then
-    WEBFILE="/var/log/pihole/webserver.log"
+    WEBFILE="${PI_HOLE_LOG_DIR}/webserver.log"
 fi
 
 quiet=false

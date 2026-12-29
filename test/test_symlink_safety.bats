@@ -64,7 +64,7 @@ make_repo() {
 run_mark_repos_safe() {
     run bash -c "
         source /opt/pihole/basic-install.sh
-        PI_HOLE_LOCAL_REPO='${1}'
+        PI_HOLE_GIT_DIR='${1}'
         webInterfaceDir='${2}'
         mark_repos_safe
     "
@@ -144,7 +144,7 @@ trusted_dirs() {
     run bash -c "
         umask 0027
         source /opt/pihole/basic-install.sh
-        PI_HOLE_LOCAL_REPO='${BATS_TEST_TMPDIR}/core'
+        PI_HOLE_GIT_DIR='${BATS_TEST_TMPDIR}/core'
         webInterfaceDir=''
         mark_repos_safe
     "
@@ -597,7 +597,7 @@ run_repair_reset() {
     run bash -c "
         PATH='${BATS_TEST_TMPDIR}/shim':\"\${PATH}\"
         source /opt/pihole/basic-install.sh
-        PI_HOLE_LOCAL_REPO='${BATS_TEST_TMPDIR}/core'
+        PI_HOLE_GIT_DIR='${BATS_TEST_TMPDIR}/core'
         repair=true
         clone_or_reset_repos
     "
