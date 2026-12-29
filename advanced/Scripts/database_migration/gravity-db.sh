@@ -40,7 +40,7 @@ upgrade_gravityDB(){
         version=3
     fi
     if [[ "${version}" == "3" ]]; then
-        # This migration script unifies the formally separated domain
+        # This migration script unifies the formerly separated domain
         # lists into a single table with a UNIQUE domain constraint
         echo -e "  ${INFO} Upgrading gravity database from version 3 to 4"
         pihole-FTL sqlite3 -ni "${database}" < "${scriptPath}/3_to_4.sql"
@@ -92,7 +92,7 @@ upgrade_gravityDB(){
     fi
     if [[ "${version}" == "10" ]]; then
         # This adds timestamp and an optional comment field to the client table
-        # These fields are only temporary and will be replaces by the columns
+        # These fields are only temporary and will be replaced by the columns
         # defined in gravity.db.sql during gravity swapping. We add them here
         # to keep the copying process generic (needs the same columns in both the
         # source and the destination databases).

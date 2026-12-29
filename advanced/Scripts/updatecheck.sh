@@ -81,7 +81,7 @@ VERSION_FILE="/etc/pihole/versions"
 VERSION_FILE_TMP="$(mktemp "${VERSION_FILE}.XXXXXX")" || exit 1
 trap 'rm -f "${VERSION_FILE_TMP}"' EXIT
 
-# if /pihole.docker.tag file exists, we will use it's value later in this script
+# if /pihole.docker.tag file exists, we will use its value later in this script
 DOCKER_TAG=$(cat /pihole.docker.tag 2>/dev/null)
 release_regex='^([0-9]+\.){1,2}(\*|[0-9]+)(-.*)?$'
 regex=${release_regex}'|(^nightly$)|(^dev.*$)'
