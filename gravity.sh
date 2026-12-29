@@ -477,11 +477,20 @@ gravity_DownloadBlocklists() {
     echo -e "${OVER}  ${TICK} ${str}"
   fi
 
-  # Retrieve source URLs from gravity database
-  # We source only enabled adlists, SQLite3 stores boolean values as 0 (false) or 1 (true)
-  mapfile -t sources <<<"$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "SELECT address FROM vw_adlist;" 2>/dev/null)"
-  mapfile -t sourceIDs <<<"$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "SELECT id FROM vw_adlist;" 2>/dev/null)"
-  mapfile -t sourceTypes <<<"$(pihole-FTL sqlite3 -ni "${gravityDBfile}" "SELECT type FROM vw_adlist;" 2>/dev/null)"
+  # Read the enabled lists from the copy made above. A failed query must not be
+  # mistaken for having no lists, this would empty the gravity database
+  local lists id type
+  if ! lists=$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT id, type, address FROM vw_adlist;"); then
+    echo -e "  ${CROSS} Unable to read enabled lists"
+    gravity_Cleanup "error"
+  fi
+
+  local -a sources=() sourceIDs=() sourceTypes=()
+  while IFS='|' read -r id type url; do
+    sourceIDs+=("${id}")
+    sourceTypes+=("${type}")
+    sources+=("${url}")
+  done <<<"${lists}"
 
   # Parse source domains from $sources
   mapfile -t sourceDomains <<<"$(

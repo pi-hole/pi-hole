@@ -72,6 +72,26 @@ teardown() {
     assert_line --partial "${TICK} Done."
 }
 
+@test "Gravity keeps the live database when reading the enabled lists fails" {
+    /opt/pihole/gravity.sh --newdb
+    /opt/pihole/gravity.sh --addadlist 'file:///etc/pihole/read-test.txt'
+    pihole-FTL sqlite3 /etc/pihole/gravity.db "INSERT INTO gravity VALUES ('keep.example.com', 1);"
+
+    run bash -c '
+        pihole-FTL() {
+            if [[ "$1" == sqlite3 && "$*" == *"FROM vw_adlist;"* ]]; then return 1; fi
+            command pihole-FTL "$@"
+        }
+        export -f pihole-FTL
+        pihole -g
+    '
+    assert_failure
+    assert_line --partial "Unable to read enabled lists"
+
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT domain FROM gravity;'
+    assert_output "keep.example.com"
+}
+
 @test "Recovery ignores the domains a deleted list leaves in gravity and antigravity" {
     # FTL keeps them until the next gravity run rebuilds both tables
     run bash -c "
