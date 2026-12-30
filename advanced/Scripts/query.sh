@@ -31,61 +31,38 @@ Query the adlists for a specified domain
 
 Options:
   --partial            Search the adlists for partially matching domains
-  --all                Return all query matches within the adlists
+  --all                Show up to 10000 matches per result category
   -h, --help           Show this help dialog"
     exit 0
 }
 
 GenerateOutput() {
-    local counts data num_gravity num_lists search_type_str
-    local lists_data_csv line
-    data="${1}"
-
-    # Get count of list and gravity matches
-    # Use JQ to count number of entries in lists and gravity
-    # (output is number of list matches then number of gravity matches)
-    counts=$(printf %s "${data}" | jq --raw-output '(.search.domains | length), (.search.gravity | group_by(.address,.type) | length)')
-    num_lists=$(echo "${counts}" | sed -n '1p')
-    num_gravity=$(echo "${counts}" | sed -n '2p')
-
+    local search_type_str=exactly
     if [ "${partial}" = true ]; then
-        search_type_str="partially"
-    else
-        search_type_str="exactly"
+        search_type_str=partially
     fi
 
-    # Results from allow/deny list
-    printf "%s\n\n" "Found ${num_lists} domains ${search_type_str} matching '${COL_BLUE}${domain}${COL_NC}'."
-    if [ "${num_lists}" -gt 0 ]; then
-        # Convert the data to a csv, each line is a "domain,kind type" string
-        # not using jq's @csv here as it quotes each value individually
-        lists_data_csv=$(printf %s "${data}" | jq --raw-output '.search.domains | map([.domain, .kind + " " + .type] | join(",")) | join("\n")')
-
-        # Generate output for each csv line, separating line in a domain and type substring at the ','
-        echo "${lists_data_csv}" | while read -r line; do
-            printf "%s\n\n" "  - ${COL_GREEN}${line%,*}${COL_NC} (type: ${line##*,} domain)"
-        done
-    fi
-
-    # Results from gravity
-    printf "%s\n\n" "Found ${num_gravity} lists ${search_type_str} matching '${COL_BLUE}${domain}${COL_NC}'."
-    if [ "${num_gravity}" -gt 0 ]; then
-        printf %s "${data}" | jq --raw-output \
-            --arg blue "${COL_BLUE}" --arg green "${COL_GREEN}" \
-            --arg red "${COL_RED}" --arg reset "${COL_NC}" '
-            .search.gravity | group_by(.address,.type)[] |
-            (.[0].type) as $type |
-            (if $type == "block" then $red else $green end) as $color |
-            "  - \($blue)\(.[0].address)\($reset) (\($color)\($type)\($reset))\n\n"
-            + (map("    - \($green)\(.domain)\($reset)") | join("\n")) + "\n\n"
-        '
-    fi
-
-    # If no exact results were found, suggest using partial matching
-    if [ "${num_lists}" -eq 0 ] && [ "${num_gravity}" -eq 0 ] && [ "${partial}" = false ]; then
-        printf "%s\n" "Hint: Try partial matching with"
-        printf "%s\n\n" "  ${COL_GREEN}pihole -q --partial ${domain}${COL_NC}"
-    fi
+    local description="${search_type_str} matching '${COL_BLUE}${domain}${COL_NC}'."
+    # Group the returned rows once and keep regexes and URLs intact, including commas.
+    printf %s "$1" | jq --raw-output --exit-status \
+        --arg term "${domain}" --arg description "${description}" --argjson partial "${partial}" \
+        --arg blue "${COL_BLUE}" --arg green "${COL_GREEN}" --arg red "${COL_RED}" --arg nc "${COL_NC}" '
+        def disabled: if .enabled == false then " (disabled)" else "" end;
+        .search |
+        (.gravity | group_by(.address, .type)) as $lists |
+        ((.domains | length) + (.gravity | length)) as $shown |
+        "Found \(.domains | length) domains \($description)\n",
+        (.domains[] | "  - \($green)\(.domain)\($nc) (type: \(.kind) \(.type) domain)\(disabled)\n"),
+        "Found \($lists | length) lists \($description)\n",
+        ($lists[] |
+            (.[0] | if .type == "block" then $red else $green end) as $color |
+            (.[0] | "  - \($blue)\(.address)\($nc) (\($color)\(.type)\($nc))\(disabled)\n"),
+            (.[] | "    - \($green)\(.domain)\($nc)"), "\n"),
+        if .results.total > $shown then
+            "Showing \($shown) of \(.results.total) matches."
+        elif $shown == 0 and $partial == false then
+            "Hint: Try partial matching with", "  \($green)pihole -q --partial \($term)\($nc)\n"
+        else empty end'
 }
 
 Main() {
@@ -102,13 +79,17 @@ Main() {
     # Authenticate with FTL
     LoginAPI
 
-    # send query again
     data=$(GetFTLData "search/${domain}?N=${max_results}&partial=${partial}")
 
-    GenerateOutput "${data}"
-
-    # Delete session
     LogoutAPI
+
+    # GetFTLData returns only the HTTP status when the request fails.
+    case "${data}" in
+        ""|[0-9][0-9][0-9])
+            printf 'Search failed (HTTP status %s)\n' "${data:-unknown}" >&2
+            exit 1 ;;
+    esac
+    GenerateOutput "${data}"
 }
 
 # Process all options (if present)
