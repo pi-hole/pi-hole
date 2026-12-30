@@ -57,13 +57,13 @@ GenerateOutput() {
     # Results from allow/deny list
     printf "%s\n\n" "Found ${num_lists} domains ${search_type_str} matching '${COL_BLUE}${domain}${COL_NC}'."
     if [ "${num_lists}" -gt 0 ]; then
-        # Convert the data to a csv, each line is a "domain,type" string
+        # Convert the data to a csv, each line is a "domain,kind type" string
         # not using jq's @csv here as it quotes each value individually
-        lists_data_csv=$(printf %s "${data}" | jq --raw-output '.search.domains | map([.domain, .type] | join(",")) | join("\n")')
+        lists_data_csv=$(printf %s "${data}" | jq --raw-output '.search.domains | map([.domain, .kind + " " + .type] | join(",")) | join("\n")')
 
         # Generate output for each csv line, separating line in a domain and type substring at the ','
         echo "${lists_data_csv}" | while read -r line; do
-            printf "%s\n\n" "  - ${COL_GREEN}${line%,*}${COL_NC} (type: exact ${line#*,} domain)"
+            printf "%s\n\n" "  - ${COL_GREEN}${line%,*}${COL_NC} (type: ${line##*,} domain)"
         done
     fi
 
