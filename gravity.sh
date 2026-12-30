@@ -178,11 +178,13 @@ gravity_swap_databases() {
   availableBlocks=$(stat -f -c "%a" "${gravityDIR}")
   # Number of blocks, used by gravity.db
   gravityBlocks=$(stat -c "%b" "${gravityDBfile}")
-  # Only keep the old database if available disk space is at least twice the size of the existing gravity.db.
-  # Better be safe than sorry...
+  # A hard link needs no space. Only fall back to a copy if available disk space
+  # is at least twice the size of the existing gravity.db. Better be safe than sorry...
   oldAvail=false
-  if [ "${availableBlocks}" -gt "$((gravityBlocks * 2))" ] && [ -f "${gravityDBfile}" ]; then
-    if ln -f "${gravityDBfile}" "${gravityOLDfile}" 2>/dev/null || cp -p "${gravityDBfile}" "${gravityOLDfile}"; then
+  if [ -f "${gravityDBfile}" ]; then
+    if ln -f "${gravityDBfile}" "${gravityOLDfile}" 2>/dev/null; then
+      oldAvail=true
+    elif [ "${availableBlocks}" -gt "$((gravityBlocks * 2))" ] && cp -p "${gravityDBfile}" "${gravityOLDfile}"; then
       oldAvail=true
     fi
   fi
