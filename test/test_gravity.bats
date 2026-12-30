@@ -463,7 +463,7 @@ teardown() {
     assert_success
     assert_line --partial "${TICK} Done."
     refute_line --partial "Unable to"
-    assert_file_not_exists /etc/pihole/gravity_old.db
+    assert_file_exists /etc/pihole/gravity_old.db
 
     run pihole-FTL sqlite3 "${BATS_TEST_TMPDIR}/old.db" "SELECT count(*) FROM gravity;"
     assert_output "0"
