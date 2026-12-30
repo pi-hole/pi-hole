@@ -91,3 +91,18 @@ list_fn() {
     assert_line --index 1 "    - <B>a.example.com</N>"
     assert_line --index 2 "    - <B>b.example.com</N>"
 }
+
+@test "query.sh displays adlist addresses containing commas" {
+    sed -n '/^GenerateOutput() {$/,/^}$/p' /opt/pihole/query.sh > "${BATS_TEST_TMPDIR}/query-function.sh"
+
+    run sh -c '
+        domain=target.example.com
+        partial=true
+        . "$1"
+        GenerateOutput "$2"
+    ' sh "${BATS_TEST_TMPDIR}/query-function.sh"         '{"search":{"domains":[],"gravity":[{"address":"https://lists.example.com/a,b","type":"block","domain":"target.example.com"}]}}'
+
+    assert_success
+    assert_line "  - https://lists.example.com/a,b (block)"
+    assert_line "    - target.example.com"
+}

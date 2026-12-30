@@ -69,13 +69,11 @@ removeWebInterface() {
     local dir="${ADMIN_INTERFACE_DIR:-/var/www/html/admin/}"
     dir="${dir%/}"
     echo -ne "  ${INFO} Removing Web Interface..."
-    if [[ -d "${dir}" && ! -L "${dir}" ]] && \
-        [[ "$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null)" == "$(realpath "${dir}")" ]] && \
-        [[ "$(git -C "${dir}" remote get-url origin 2>/dev/null)" == "${webInterfaceGitUrl}" ]]; then
+    if is_web_interface_repo "${dir}"; then
         rm -rf "${dir}" &> /dev/null
         echo -e "${OVER}  ${TICK} Removed Web Interface"
     else
-        echo -e "${OVER}  ${CROSS} Not removing ${dir}: it is not a checkout of ${webInterfaceGitUrl}"
+        echo -e "${OVER}  ${CROSS} Not removing ${dir}: it is not a root-owned checkout of ${webInterfaceGitUrl}"
     fi
 }
 
@@ -88,6 +86,17 @@ removeDatabases() {
     # /etc/pihole, which removePiholeFiles removes anyway.
     if id pihole &> /dev/null; then
         (cd / && setpriv --reuid=pihole --regid=pihole --init-groups -- rm -f -- "${PIHOLE_DB}" "${GRAVITY_DB}" "${MACVENDOR_DB}") &> /dev/null
+
+        # The same goes for the log files, including user specified non-default
+        # paths, and their rotated copies (FTL.log.1, FTL.log.2.gz, ...). Only the
+        # file itself and the copies with a number after the name are removed, so
+        # that something next to it, such as FTL.logic, is not.
+        # The single quotes are intended: the shell started here expands the variable
+        # shellcheck disable=SC2016
+        (cd / && setpriv --reuid=pihole --regid=pihole --init-groups -- sh -c 'for log; do rm -f -- "${log}" "${log}".[0-9]*; done' sh \
+            "${FTL_LOG:-/var/log/pihole/FTL.log}" \
+            "${DNSMASQ_LOG:-/var/log/pihole/pihole.log}" \
+            "${WEBSERVER_LOG:-/var/log/pihole/webserver.log}") &> /dev/null
     fi
 }
 
@@ -150,12 +159,8 @@ removePiholeFiles() {
     rm -rf "${PI_HOLE_LOCAL_REPO:-/etc/.pihole}" &> /dev/null
     rm -rf "${PI_HOLE_INSTALL_DIR:-/opt/pihole}" &> /dev/null
 
-    # Remove log files (including user specified non-default paths)
-    # and rotated logs
-    # Explicitly escape spaces, in case of trailing space in path before wildcard
-    rm -f "$(printf '%q' "${FTL_LOG:-/var/log/pihole/FTL.log}")*" &> /dev/null
-    rm -f "$(printf '%q' "${DNSMASQ_LOG:-/var/log/pihole/pihole.log}")*" &> /dev/null
-    rm -f "$(printf '%q' "${WEBSERVER_LOG:-/var/log/pihole/webserver.log}")*" &> /dev/null
+    # The configured log files and their rotated copies are removed by
+    # removeDatabases, as the pihole user
 
     # remove any remnant log-files from old versions
     rm -rf /var/log/*pihole* &> /dev/null

@@ -144,13 +144,16 @@ as_pihole() {
 }
 
 # Run a command that reads the given file, as the pihole user if the file is in
-# one of the directories that user controls.
+# one of the directories that user controls, or is one of the logs whose path
+# comes from pihole.toml. That user and a web admin can set those paths to any
+# file (GHSA-x2mh-9q5v-9x64), and pihole-FTL writes the logs as that user anyway.
 # Usage: read_pihole_file <file> <command> [args...]
 read_pihole_file() {
     local file="${1}"
     shift
     case "${file}" in
         "${PIHOLE_DIRECTORY}"/*|"${LOG_DIRECTORY}"/*) as_pihole "$@" ;;
+        "${PIHOLE_FTL_LOG}"|"${PIHOLE_WEBSERVER_LOG}") as_pihole "$@" ;;
         *) "$@" ;;
     esac
 }
@@ -325,8 +328,12 @@ check_ftl_version() {
 check_component_versions() {
     # Check the Core version, branch, and commit
     compare_local_version_to_git_version "${CORE_GIT_DIRECTORY}" "Core"
-    # Check the Web version, branch, and commit
-    compare_local_version_to_git_version "${WEB_GIT_DIRECTORY}" "Web"
+    # Check the Web version, branch, and commit. Its path comes from pihole.toml,
+    # so run git as the pihole user (see as_pihole), with a HOME that user can read
+    (
+        git() { as_pihole env HOME=/ git -C "${WEB_GIT_DIRECTORY}" "$@"; }
+        compare_local_version_to_git_version "${WEB_GIT_DIRECTORY}" "Web"
+    )
     # Check the FTL version
     check_ftl_version
 }

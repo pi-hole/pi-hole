@@ -83,6 +83,9 @@ webInterfaceGitUrl="https://github.com/pi-hole/web.git"
 webInterfaceDir="${webroot}/admin"
 piholeGitUrl="https://github.com/pi-hole/pi-hole.git"
 PI_HOLE_LOCAL_REPO="/etc/.pihole"
+# The web repo path can come from pihole.toml, so never let git use a bare repo it
+# only finds by searching (same as -c safe.bareRepository=explicit, git 2.38+)
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=explicit
 # List of pihole scripts, stored in an array
 PI_HOLE_FILES=(list piholeDebug piholeLogFlush setupLCD update version gravity uninstall webpage)
 # This directory is where the Pi-hole scripts will be installed
@@ -585,6 +588,66 @@ resetRepo() {
     popd &>/dev/null || return 1
     # Function succeeded, as "git reset" would have triggered a return earlier if it failed
     return 0
+}
+
+# Why the last is_root_owned_repo or is_web_interface_repo call failed, for
+# callers to show the user
+WEB_REPO_PROBLEM=""
+
+# Whether root may run git in a directory named in pihole.toml, which the pihole
+# user controls: it and its .git are root-owned and not group- or world-writable,
+# and no directory above it is a symlink or lets that user swap it before git runs.
+# On failure, WEB_REPO_PROBLEM says which of these it was.
+is_root_owned_repo() {
+    local directory dir
+    WEB_REPO_PROBLEM=""
+    directory="$(tr -s / <<< "${1}")"
+    directory="${directory%/}"
+    [[ "${directory}" == /* ]] || { WEB_REPO_PROBLEM="${directory} is not an absolute path"; return 1; }
+    for dir in "${directory}" "${directory}/.git"; do
+        [[ -d "${dir}" ]] || { WEB_REPO_PROBLEM="${dir} does not exist or is not a directory"; return 1; }
+        [[ ! -L "${dir}" ]] || { WEB_REPO_PROBLEM="${dir} is a symlink"; return 1; }
+        [[ -O "${dir}" ]] || { WEB_REPO_PROBLEM="${dir} is owned by $(stat -c %U "${dir}"), not root"; return 1; }
+        [[ -n "$(find "${dir}" -maxdepth 0 ! -perm /022 2>/dev/null)" ]] || { WEB_REPO_PROBLEM="${dir} is group- or world-writable (mode $(stat -c %a "${dir}"))"; return 1; }
+    done
+    dir="${directory}"
+    while dir="${dir%/*}"; [[ -n "${dir}" ]]; do
+        [[ ! -L "${dir}" ]] || { WEB_REPO_PROBLEM="${dir}, above the web interface directory, is a symlink"; return 1; }
+        [[ "$(stat -c %U "${dir}")" != "pihole" ]] || { WEB_REPO_PROBLEM="${dir}, above the web interface directory, is owned by the pihole user"; return 1; }
+        # In a sticky directory such as /tmp it can only rename its own entries
+        [[ -k "${dir}" ]] || as_pihole test ! -w "${dir}" 2>/dev/null || { WEB_REPO_PROBLEM="${dir}, above the web interface directory, is writable by the pihole user"; return 1; }
+    done
+}
+
+# Whether a directory is a checkout of the Pi-hole web interface: root-owned
+# (see is_root_owned_repo), the top level of a git working tree, and cloned from
+# the web repository (or from its old name, which installs before v5.17.2 still
+# have as origin). Case, a trailing slash and a .git suffix on the origin URL do
+# not matter.
+# The web interface path comes from pihole.toml, which the pihole user
+# controls, so root must check this before resetting, updating or deleting it.
+# Otherwise that user could point it at any other root-owned git working tree,
+# such as /etc under etckeeper (GHSA-v533-5hm8-mf45).
+# On failure, WEB_REPO_PROBLEM says why.
+is_web_interface_repo() {
+    local directory="${1%/}" origin
+    is_root_owned_repo "${directory}" || return 1
+    if [[ "$(git -C "${directory}" rev-parse --show-toplevel 2>/dev/null)" != "$(realpath "${directory}")" ]]; then
+        WEB_REPO_PROBLEM="${directory} is not the top level of a git checkout"
+        return 1
+    fi
+    origin="$(git -C "${directory}" remote get-url origin 2>/dev/null)"
+    # GitHub ignores case in the owner and repository name, and a trailing slash
+    # or .git
+    origin="${origin%/}"
+    origin="${origin%.git}"
+    case "${origin,,}.git" in
+        "${webInterfaceGitUrl,,}"|"https://github.com/pi-hole/adminlte.git") return 0 ;;
+        *)
+            WEB_REPO_PROBLEM="its origin is '$(git -C "${directory}" remote get-url origin 2>/dev/null)', not ${webInterfaceGitUrl}"
+            return 1
+            ;;
+    esac
 }
 
 mark_repos_safe() {
@@ -1305,6 +1368,10 @@ installConfigs() {
         fi
     fi
 
+    # Every service hands FTL its capabilities at start. File capabilities on
+    # the binary would apply to every user running it, so remove any left over
+    setcap -r /usr/bin/pihole-FTL 2>/dev/null || true
+
     # Install pihole-FTL systemd or init.d service, based on whether systemd is the init system or not
     if ps -p 1 -o comm= | grep -q systemd; then
         install -T -m 0644 "${PI_HOLE_LOCAL_REPO}/advanced/Templates/pihole-FTL.systemd" '/etc/systemd/system/pihole-FTL.service'
@@ -1964,12 +2031,16 @@ clone_or_reset_repos() {
                 printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${PI_HOLE_LOCAL_REPO}" "${COL_NC}"
                 exit 1
             }
-        # Reset the Web repo
-        resetRepo "${webInterfaceDir}" ||
-            {
-                printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${webInterfaceDir}" "${COL_NC}"
-                exit 1
-            }
+        # Reset the Web repo, if the configured path is one
+        if is_web_interface_repo "${webInterfaceDir}"; then
+            resetRepo "${webInterfaceDir}" ||
+                {
+                    printf "  %b Unable to reset %s, exiting installer%b\\n" "${COL_RED}" "${webInterfaceDir}" "${COL_NC}"
+                    exit 1
+                }
+        else
+            printf "  %b Not resetting %s: it is not a root-owned checkout of %s (%s)\\n" "${CROSS}" "${webInterfaceDir}" "${webInterfaceGitUrl}" "${WEB_REPO_PROBLEM}"
+        fi
     # Otherwise, a fresh installation is happening
     else
         # so get git files for Core
