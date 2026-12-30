@@ -231,17 +231,11 @@ main() {
             echo -e "${basicError}"
             exit 1
         fi
-    fi
-
-    if [[ "${FTL_update}" == true || "${core_update}" == true || "${web_update}" == true ]]; then
-        # Update local and remote versions via updatechecker
+    else
+        # A Web-only update skips the installer, which normally refreshes
+        # the versions file and displays the installed versions.
         /opt/pihole/updatecheck.sh
         echo -e "  ${INFO} Local version file information updated."
-    fi
-
-    # if there was only a web update, show the new versions
-    # (on core and FTL updates, this is done as part of the installer run)
-    if [[ "${web_update}" == true &&  "${FTL_update}" == false && "${core_update}" == false ]]; then
         "${PI_HOLE_BIN_DIR}"/pihole version
     fi
 

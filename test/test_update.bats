@@ -38,3 +38,39 @@ update_repair_block() {
     assert_failure 1
     assert_output "INSTALLER FAILED"
 }
+
+@test "pihole -up reports installer failures and only refreshes versions once" {
+    # Exercise the CLI and update.sh together without touching installed files.
+    local dir="${BATS_TEST_TMPDIR}"
+    sed -n '/^updatePiholeFunc() {$/,/^}$/p' /opt/pihole/pihole > "${dir}/cli.sh"
+    cat > "${dir}/update.sh" <<'SH'
+#!/usr/bin/env bash
+set -e
+PI_HOLE_FILES_DIR=${BATS_TEST_TMPDIR}
+package_manager_detect() { :; }
+build_dependency_package() { :; }
+install_dependent_packages() { :; }
+is_repo() { :; }
+is_web_interface_repo() { :; }
+GitCheckUpdateAvail() { return 1; }
+get_binary_name() { echo pihole-FTL; }
+FTLcheckUpdate() { return 0; }
+SH
+    sed -n '/^main() {$/,$p' /opt/pihole/update.sh |
+        sed "s|/opt/pihole/updatecheck.sh|${dir}/updatecheck.sh|" >> "${dir}/update.sh"
+    mkdir "${dir}/automated install"
+    printf '#!/bin/sh\necho installer\n' > "${dir}/automated install/basic-install.sh"
+    printf '#!/bin/sh\necho duplicate\n' > "${dir}/updatecheck.sh"
+    chmod +x "${dir}/update.sh" "${dir}/updatecheck.sh" "${dir}/automated install/basic-install.sh"
+
+    export PI_HOLE_SCRIPT_DIR="${dir}"
+    run bash "${dir}/update.sh"
+    assert_success
+    assert_line "installer"
+    refute_line "duplicate"
+
+    echo "exit 1" >> "${dir}/automated install/basic-install.sh"
+    run bash -c 'source "${PI_HOLE_SCRIPT_DIR}/cli.sh"; updatePiholeFunc -up'
+    assert_failure 1
+    assert_output --partial "Unable to complete update"
+}
