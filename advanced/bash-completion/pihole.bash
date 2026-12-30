@@ -15,7 +15,7 @@ _pihole() {
             mapfile -t COMPREPLY < <(compgen -W "${opts}" -- "${cur}")
         ;;
         "allow"|"deny"|"wildcard"|"regex"|"allow-regex"|"allow-wild")
-            opts_lists="\not \--delmode \--quiet \--list \--help"
+            opts_lists="remove \--quiet \--list \--help"
             mapfile -t COMPREPLY < <(compgen -W "${opts_lists}" -- "${cur}")
         ;;
         "checkout")
