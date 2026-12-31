@@ -649,6 +649,16 @@ compareLists() {
   fi
 }
 
+# Parse a downloaded or cached list into the temporary gravity database
+gravity_ParseList() {
+  local gravity_type="${1}" saveLocation="${2}" adlistID="${3}" url="${4}"
+
+  if ! pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}" "${url}"; then
+    echo -e "  ${CROSS} Unable to parse list ${saveLocation}"
+    gravity_Cleanup "error"
+  fi
+}
+
 # Download specified URL and perform checks on HTTP status and file content
 gravity_DownloadBlocklistFromUrl() {
   local url="${1}" adlistID="${2}" saveLocation="${3}" compression="${4}" gravity_type="${5}" domain="${6}"
@@ -900,7 +910,7 @@ gravity_DownloadBlocklistFromUrl() {
       # Set list status to "unchanged/cached"
       database_adlist_status "${adlistID}" "2"
       # Add domains to database table file
-      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}" "${url}"
+      gravity_ParseList "${gravity_type}" "${saveLocation}" "${adlistID}" "${url}"
       done="true"
     # Check if $listCurlBuffer is a non-zero length file
     elif [[ -s "${listCurlBuffer}" ]]; then
@@ -915,7 +925,7 @@ gravity_DownloadBlocklistFromUrl() {
           fix_owner_permissions "${saveLocation}.etag"
       fi
       # Add domains to database table file
-      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}" "${url}"
+      gravity_ParseList "${gravity_type}" "${saveLocation}" "${adlistID}" "${url}"
       done="true"
     else
       # Fall back to previously cached list if $listCurlBuffer is empty
@@ -935,7 +945,7 @@ gravity_DownloadBlocklistFromUrl() {
       # Set list status to "download-failed/cached"
       database_adlist_status "${adlistID}" "3"
       # Add domains to database table file
-      pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}" "${url}"
+      gravity_ParseList "${gravity_type}" "${saveLocation}" "${adlistID}" "${url}"
     else
       echo -e "  ${CROSS} List download failed: ${COL_RED}no cached list available${COL_NC}"
       # Manually reset these two numbers because we do not call parseList here
