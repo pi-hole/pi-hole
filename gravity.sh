@@ -648,13 +648,12 @@ compareLists() {
   fi
 }
 
-# Add the domains of a cached list to the new database
+# Parse a downloaded or cached list into the temporary gravity database
 gravity_ParseList() {
   local gravity_type="${1}" saveLocation="${2}" adlistID="${3}" url="${4}"
 
-  # Without the domains of this list, the new database would block less than the current one
   if ! pihole-FTL "${gravity_type}" parseList "${saveLocation}" "${gravityTEMPfile}" "${adlistID}" "${url}"; then
-    echo -e "\\n  ${CROSS} Unable to add the domains of this list, keeping the current database\\n"
+    echo -e "  ${CROSS} Unable to parse list ${saveLocation}"
     gravity_Cleanup "error"
   fi
 }
