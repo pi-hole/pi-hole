@@ -28,8 +28,7 @@ setup() {
     if [[ -e "${FTL_BIN}" ]]; then
         mv "${FTL_BIN}" "${BATS_TEST_TMPDIR}/pihole-FTL.orig"
     fi
-    # shellcheck disable=SC2016 # USER is expanded when the stub runs
-    printf '#!/bin/sh\nid -un > /tmp/pihole-FTL-stub.out\ngrep ^CapAmb /proc/self/status >> /tmp/pihole-FTL-stub.out\necho "USER=$USER" >> /tmp/pihole-FTL-stub.out\n' > "${FTL_BIN}"
+    printf '#!/bin/sh\nid -un > /tmp/pihole-FTL-stub.out\ngrep ^CapAmb /proc/self/status >> /tmp/pihole-FTL-stub.out\n' > "${FTL_BIN}"
     chmod 0755 "${FTL_BIN}"
 }
 
@@ -70,16 +69,13 @@ teardown() {
     install -T -m 0755 /etc/.pihole/advanced/Templates/pihole-FTL-prestart.sh /opt/pihole/pihole-FTL-prestart.sh
     install -T -m 0755 /etc/.pihole/advanced/Templates/pihole-FTL-poststop.sh /opt/pihole/pihole-FTL-poststop.sh
 
-    # Like in an LXC container, started from a root shell
-    export USER=root
+    # Like in an LXC container
     run setpriv --bounding-set -sys_time -- sh "${SYSV_SCRIPT}" start
     assert_success
     run cat /tmp/pihole-FTL-stub.out
     assert_line --index 0 "pihole"
     # CAP_CHOWN, CAP_NET_BIND_SERVICE, CAP_NET_ADMIN, CAP_NET_RAW and CAP_SYS_NICE
     assert_line --index 1 --regexp "^CapAmb:[[:space:]]+0000000000803401$"
-    # The pihole command run by FTL accepts this user
-    assert_line --index 2 "USER=pihole"
 }
 
 # The OpenRC script only defines variables and functions, start_pre is run by OpenRC

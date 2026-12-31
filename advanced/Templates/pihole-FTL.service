@@ -45,8 +45,7 @@ as_pihole_with_caps() {
   if in_bounding_set 25; then
     caps="${caps},+sys_time"
   fi
-  # setpriv keeps the environment, and the pihole command looks at USER
-  USER=pihole LOGNAME=pihole setpriv --reuid=pihole --regid=pihole --init-groups \
+  setpriv --reuid=pihole --regid=pihole --init-groups \
     --inh-caps="${caps}" --ambient-caps="${caps}" -- "$@"
 }
 
