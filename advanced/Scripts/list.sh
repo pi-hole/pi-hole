@@ -176,12 +176,25 @@ Displaylist() {
         # Parse the JSON only once. Every field is JSON-encoded (tojson), so
         # it cannot contain a raw tab or newline and is safe to split on tabs.
         local domain comment groups added modified
+        local previous_added="" previous_modified="" added_date modified_date
         while IFS=$'\t' read -r domain comment groups added modified; do
             echo -e "    - ${COL_BLUE}${domain}${COL_NC}"
             echo -e "      Comment: ${comment}"
             echo -e "      Groups: ${groups}"
-            echo -e "      Added: $(date -d @"${added}")"
-            echo -e "      Last modified: $(date -d @"${modified}")"
+            if [[ -z "${previous_added}" || "${added}" != "${previous_added}" ]]; then
+                previous_added=""
+                if added_date=$(date -d @"${added}"); then
+                    previous_added="${added}"
+                fi
+            fi
+            echo -e "      Added: ${added_date}"
+            if [[ -z "${previous_modified}" || "${modified}" != "${previous_modified}" ]]; then
+                previous_modified=""
+                if modified_date=$(date -d @"${modified}"); then
+                    previous_modified="${modified}"
+                fi
+            fi
+            echo -e "      Last modified: ${modified_date}"
         done < <(jq --raw-output '.domains[] | [(.domain | tojson), (.comment | tojson), (.groups | tojson), (.date_added | tojson), (.date_modified | tojson)] | join("\t")' <<< "${data}")
     else
         echo -e "  ${INFO} No domains found in the ${kindId} ${typeId}list"
