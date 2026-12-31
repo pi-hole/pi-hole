@@ -92,6 +92,21 @@ list_fn() {
     assert_line --index 2 "    - <B>b.example.com</N>"
 }
 
+@test "tab completion offers remove for allow and deny" {
+    run bash -c '
+        source /etc/.pihole/advanced/bash-completion/pihole.bash
+        for command in allow deny; do
+            COMP_WORDS=(pihole "${command}" "")
+            COMP_CWORD=2
+            _pihole
+            echo "${command}: ${COMPREPLY[*]}"
+        done
+    '
+    assert_success
+    assert_line "allow: remove --quiet --list --help"
+    assert_line "deny: remove --quiet --list --help"
+}
+
 @test "query.sh displays adlist addresses containing commas" {
     sed -n '/^GenerateOutput() {$/,/^}$/p' /opt/pihole/query.sh > "${BATS_TEST_TMPDIR}/query-function.sh"
 
