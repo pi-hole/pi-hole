@@ -23,7 +23,7 @@ _pihole() {
             mapfile -t COMPREPLY < <(compgen -W "${opts_checkout}" -- "${cur}")
         ;;
         "debug")
-            opts_debug="-a"
+            opts_debug="-a -c"
             mapfile -t COMPREPLY < <(compgen -W "${opts_debug}" -- "${cur}")
         ;;
         "logging")

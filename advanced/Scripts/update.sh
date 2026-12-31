@@ -104,7 +104,7 @@ GitCheckUpdateAvail() {
 }
 
 main() {
-    local basicError="\\n  ${COL_RED}Unable to complete update, please contact Pi-hole Support${COL_NC}"
+    local basicError="\\n  ${COL_RED}Unable to complete update. Please run 'pihole -r' to finish it, or contact Pi-hole Support${COL_NC}"
     local core_update
     local web_update
     local FTL_update

@@ -59,7 +59,8 @@ TestAPIAvailability() {
         API_URL="${API_URL#\"}"
 
         # Test if the API is available at this URL, include delimiter for ease in splitting payload
-        authResponse=$(curl --connect-timeout 2 -skS -w ">>%{http_code}" "${API_URL}auth")
+        # All requests go to the local FTL, never to a proxy set in the environment
+        authResponse=$(curl --noproxy '*' --connect-timeout 2 -skS -w ">>%{http_code}" "${API_URL}auth")
 
         # authStatus is the response http_code, eg. 200, 401.
         # Shell parameter expansion, remove everything up to and including the >> delim
@@ -155,6 +156,13 @@ LoginAPI() {
     # Try to login again until the session is valid
     while [ ! "${validSession}" = true ]  ; do
 
+        # Another password does not help if FTL refused the login for a different
+        # reason, e.g., as there are too many sessions
+        if [ "${sessionErrorKey}" != "null" ] && [ "${sessionErrorKey}" != "unauthorized" ]; then
+            echo "Error: ${sessionError}"
+            exit 1
+        fi
+
         # Print the error message if there is one
         if  [ ! "${sessionError}" = "null"  ] && [ "${1}" = "verbose" ]; then
             echo "Error: ${sessionError}"
@@ -201,7 +209,7 @@ Authentication() {
     # else is sent as null.
     sessionResponse="$(jq -nc --arg password "${password}" --arg totp "${totp:-}" \
         '{password: $password, totp: ($totp | tonumber? // null)}' |
-        curl --connect-timeout 2 -skS -X POST "${API_URL}auth" --user-agent "Pi-hole cli" --data-binary @- )"
+        curl --noproxy '*' --connect-timeout 2 -skS -X POST "${API_URL}auth" --user-agent "Pi-hole cli" --data-binary @- )"
 
     if [ -z "${sessionResponse}" ]; then
         echo "No response from FTL server. Please check connectivity"
@@ -214,13 +222,15 @@ Authentication() {
         (.session.valid // false),
         (.session.sid // null),
         (.session.message // null),
-        (.error.message // null)
+        (.error.message // null),
+        (.error.key // null)
     ' 2>/dev/null)
 
     validSession=$(echo "${result}" | sed -n '1p')
     SID=$(echo "${result}" | sed -n '2p')
     sessionMessage=$(echo "${result}" | sed -n '3p')
     sessionError=$(echo "${result}" | sed -n '4p')
+    sessionErrorKey=$(echo "${result}" | sed -n '5p')
 
     if [ "${1}" = "verbose" ]; then
         if [ "${validSession}" = true ]; then
@@ -236,7 +246,7 @@ LogoutAPI() {
     # SID is not null (successful Authentication only), delete the session
     if [ "${validSession}" = true ] && [ ! "${SID}" = null ]; then
         # Try to delete the session. Omit the output, but get the http status code
-        deleteResponse=$(curl -skS -o /dev/null -w "%{http_code}" -X DELETE "${API_URL}auth"  -H "Accept: application/json" -H "sid: ${SID}")
+        deleteResponse=$(curl --noproxy '*' -skS -o /dev/null -w "%{http_code}" -X DELETE "${API_URL}auth"  -H "Accept: application/json" -H "sid: ${SID}")
 
         case "${deleteResponse}" in
             "401") echo "Logout attempt without a valid session. Unauthorized!";;
@@ -250,7 +260,7 @@ LogoutAPI() {
 GetFTLData() {
   local data response status
   # get the data from querying the API as well as the http status code
-  response=$(curl -skS -w "%{http_code}" -X GET "${API_URL}$1" -H "Accept: application/json" -H "sid: ${SID}" )
+  response=$(curl --noproxy '*' -skS -w "%{http_code}" -X GET "${API_URL}$1" -H "Accept: application/json" -H "sid: ${SID}" )
 
   if [ "${2}" = "raw" ]; then
     # return the raw response
@@ -277,7 +287,7 @@ GetFTLData() {
 PostFTLData() {
   local data response status
   # send the data to the API
-  response=$(curl -skS -w "%{http_code}" -X POST "${API_URL}$1" --data-raw "$2" -H "Accept: application/json" -H "sid: ${SID}" )
+  response=$(curl --noproxy '*' -skS -w "%{http_code}" -X POST "${API_URL}$1" --data-raw "$2" -H "Accept: application/json" -H "sid: ${SID}" )
   # data is everything from response without the last 3 characters
   if [ "${3}" = "status" ]; then
     # Keep the status code appended if requested
@@ -390,4 +400,6 @@ apiFunc() {
 
   # Delete the session
   LogoutAPI "${verbosity}"
+
+  [ "${status}" = 200 ]
 }

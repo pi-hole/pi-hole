@@ -2,6 +2,7 @@
 
 ATTACH DATABASE '/etc/pihole/gravity.db' AS OLD;
 
+-- Only read from OLD: any write statement would lock the database FTL is using
 BEGIN TRANSACTION;
 
 DROP TRIGGER tr_domainlist_add;
@@ -11,16 +12,13 @@ DROP TRIGGER tr_adlist_add;
 INSERT OR REPLACE INTO "group" SELECT * FROM OLD."group";
 
 INSERT OR REPLACE INTO domainlist SELECT * FROM OLD.domainlist;
-DELETE FROM OLD.domainlist_by_group WHERE domainlist_id NOT IN (SELECT id FROM OLD.domainlist);
-INSERT OR REPLACE INTO domainlist_by_group SELECT * FROM OLD.domainlist_by_group;
+INSERT OR REPLACE INTO domainlist_by_group SELECT * FROM OLD.domainlist_by_group WHERE domainlist_id IN (SELECT id FROM OLD.domainlist);
 
 INSERT OR REPLACE INTO adlist SELECT * FROM OLD.adlist;
-DELETE FROM OLD.adlist_by_group WHERE adlist_id NOT IN (SELECT id FROM OLD.adlist);
-INSERT OR REPLACE INTO adlist_by_group SELECT * FROM OLD.adlist_by_group;
+INSERT OR REPLACE INTO adlist_by_group SELECT * FROM OLD.adlist_by_group WHERE adlist_id IN (SELECT id FROM OLD.adlist);
 
 INSERT OR REPLACE INTO client SELECT * FROM OLD.client;
-DELETE FROM OLD.client_by_group WHERE client_id NOT IN (SELECT id FROM OLD.client);
-INSERT OR REPLACE INTO client_by_group SELECT * FROM OLD.client_by_group;
+INSERT OR REPLACE INTO client_by_group SELECT * FROM OLD.client_by_group WHERE client_id IN (SELECT id FROM OLD.client);
 
 
 CREATE TRIGGER tr_domainlist_add AFTER INSERT ON domainlist

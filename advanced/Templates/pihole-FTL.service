@@ -45,7 +45,8 @@ as_pihole_with_caps() {
   if in_bounding_set 25; then
     caps="${caps},+sys_time"
   fi
-  setpriv --reuid=pihole --regid=pihole --init-groups \
+  # setpriv keeps the environment, and the pihole command looks at USER
+  USER=pihole LOGNAME=pihole setpriv --reuid=pihole --regid=pihole --init-groups \
     --inh-caps="${caps}" --ambient-caps="${caps}" -- "$@"
 }
 
@@ -63,7 +64,7 @@ start() {
       fi
     done
     if [ -n "${missing}" ]; then
-      echo "Error: Not starting pihole-FTL, these capabilities cannot be granted on this system:${missing}"
+      echo "Error: Not starting pihole-FTL, these capabilities cannot be granted on this system:${missing}" >&2
       exit 1
     fi
 

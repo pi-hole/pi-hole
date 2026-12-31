@@ -42,7 +42,13 @@ SetWebPassword() {
         # Prevents a bug if the user presses Ctrl+C and it continues to hide the text typed.
         # So we reset the terminal via stty if the user does press Ctrl+C
         trap '{ echo -e "\nNot changed" ; stty sane ; exit 1; }' INT
-        read -s -r -p "Enter New Password (Blank for no password): " PASSWORD
+        # Without any input (no terminal, or Ctrl+D), nobody has asked for an empty password.
+        # An empty argument still removes the password
+        if ! IFS= read -s -r -p "Enter New Password (Blank for no password): " PASSWORD && [[ -z "${PASSWORD}" && $# -lt 2 ]]; then
+            echo ""
+            echo -e "  ${CROSS} No password entered. Your password has not been changed"
+            exit 1
+        fi
         echo ""
 
         if [ "${PASSWORD}" == "" ]; then
@@ -51,7 +57,7 @@ SetWebPassword() {
             exit 0
         fi
 
-        read -s -r -p "Confirm Password: " CONFIRM
+        IFS= read -s -r -p "Confirm Password: " CONFIRM
         echo ""
     fi
 
@@ -87,14 +93,12 @@ debugFunc() {
 }
 
 flushFunc() {
-  "${PI_HOLE_SCRIPT_DIR}"/piholeLogFlush.sh "$@"
-  exit 0
+  exec "${PI_HOLE_SCRIPT_DIR}"/piholeLogFlush.sh "$@"
 }
 
 networkFlush() {
   shift
-  "${PI_HOLE_SCRIPT_DIR}"/piholeNetworkFlush.sh "$@"
-  exit 0
+  exec "${PI_HOLE_SCRIPT_DIR}"/piholeNetworkFlush.sh "$@"
 }
 
 updatePiholeFunc() {
@@ -274,12 +278,12 @@ Options:
   off noflush         Disable the Pi-hole log at /var/log/pihole/pihole.log"
     exit 0
   elif [[ "${1}" == "off" ]]; then
-    # Disable logging
-    setFTLConfigValue dns.queryLogging false
     if [[ "${2}" != "noflush" ]]; then
-      # Flush logs
+      # Flush logs. This needs the API, and FTL restarts when the setting is changed
       "${PI_HOLE_BIN_DIR}"/pihole -f
     fi
+    # Disable logging
+    setFTLConfigValue dns.queryLogging false
     echo -e "  ${INFO} Disabling logging..."
     local str="Logging has been disabled!"
   elif [[ "${1}" == "on" ]]; then
@@ -360,7 +364,12 @@ statusFunc() {
   data=$(
     TestAPIAvailability > /dev/null
     if [[ "${needAuth}" == false ]] || [[ -r /etc/pihole/cli_pw && -s /etc/pihole/cli_pw ]]; then
-      LoginAPI > /dev/null
+      if [[ "${needAuth}" == true ]]; then
+        # LoginAPI would ask for another password if this one is refused
+        password=$(< /etc/pihole/cli_pw)
+        Authentication > /dev/null
+        [[ "${validSession}" == true ]] || exit
+      fi
       GetFTLData "dns/blocking"
       LogoutAPI > /dev/null
     fi
@@ -368,6 +377,10 @@ statusFunc() {
   block_status=$(echo "${data}" | jq --raw-output '.blocking // empty' 2>/dev/null)
   timer=$(echo "${data}" | jq --raw-output '.timer // empty | round' 2>/dev/null)
   if [[ -z "${block_status}" ]]; then
+    if [[ ! -r /etc/pihole/pihole.toml && "${1}" != "web" ]]; then
+      echo -e "  ${INFO} Blocking status is unknown, try 'sudo pihole status'"
+      exit 0
+    fi
     if [[ "$(getFTLConfigValue dns.blocking.active)" == "true" ]]; then
       block_status="enabled"
     else
@@ -393,6 +406,14 @@ statusFunc() {
 }
 
 tailFunc() {
+  # Get logfile path
+  LOGFILE=$(getFTLConfigValue files.log.dnsmasq)
+  readonly LOGFILE
+  if [[ -z "${LOGFILE}" ]]; then
+    echo -e "  ${CROSS} No log file is configured (files.log.dnsmasq), DNS queries are logged to syslog"
+    exit 1
+  fi
+
   # Warn user if Pi-hole's logging is disabled
   local logging_enabled
   logging_enabled=$(getFTLConfigValue dns.queryLogging)
@@ -401,16 +422,14 @@ tailFunc() {
   fi
   echo -e "  ${INFO} Press Ctrl-C to exit"
 
-  # Get logfile path
-  LOGFILE=$(getFTLConfigValue files.log.dnsmasq)
-  readonly LOGFILE
-
   # Strip date from each line
   # Color blocklist/denylist/wildcard entries as red
   # Color A/AAAA/DHCP strings as white
   # Color everything else as gray
-  tail -f -- "${LOGFILE}" | grep --line-buffered -- "${1}" | sed -E \
-    -e "s,($(date +'%b %d ')| dnsmasq\[[0-9]*\]),,g" \
+  # -F also follows the new file after the log has been rotated. The date in there
+  # has English month names and a day padded with a space, whatever the locale is
+  tail -F -- "${LOGFILE}" | grep --line-buffered -- "${1}" | sed -E \
+    -e "s,(^[A-Z][a-z]{2} [ 0-9][0-9] | dnsmasq\[[0-9]*\]),,g" \
     -e "s,(.*(denied |gravity blocked ).*),${COL_RED}&${COL_NC}," \
     -e "s,.*(query\\[A|DHCP).*,${COL_NC}&${COL_NC}," \
     -e "s,.*,${COL_GRAY}&${COL_NC},"
@@ -421,7 +440,7 @@ piholeCheckoutFunc() {
   if [ -n "${DOCKER_VERSION}" ]; then
     echo -e "${CROSS} Function not supported in Docker images"
     echo "Please build a custom image following the steps at"
-    echo "https://github.com/pi-hole/docker-pi-hole?tab=readme-ov-file#building-the-image-locally"
+    echo "https://docs.pi-hole.net/docker/build-image/"
     exit 0
   else
     if [[ "$2" == "-h" ]] || [[ "$2" == "--help" ]]; then
@@ -558,7 +577,7 @@ case "${1}" in
   "--allow-wild" | "allow-wild"   ) listFunc "$@";;
   "enable"                        ) piholeEnable true "$2";;
   "disable"                       ) piholeEnable false "$2";;
-  "api"                           ) shift; apiFunc "$@"; exit 0;;
+  "api"                           ) shift; apiFunc "$@"; exit;;
 
   # we need to add all arguments that require sudo power to not trigger the * argument
   "-f" | "flush"                  ) need_root=true;;
@@ -577,6 +596,14 @@ case "${1}" in
   "-t" | "tail"                   ) need_root=true;;
   *                               ) helpFunc;;
 esac
+
+# Show the general help for commands without a help text of their own instead of running them
+if [[ "${2}" == "-h" || "${2}" == "--help" ]]; then
+  case "${1}" in
+    "-g" | "updateGravity" | "-l" | "logging" | "checkout" | "-t" | "tail" ) ;;
+    *                             ) helpFunc;;
+  esac
+fi
 
 # In the case of alpine running in a container, the USER variable appears to be blank
 # which prevents the next trap from working correctly. Set it by running whoami

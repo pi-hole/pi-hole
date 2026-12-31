@@ -182,8 +182,11 @@ make_temporary_log() {
 }
 
 log_write() {
-    # echo arguments to both the log and the console
-    echo -e "${@}" | tee -a /proc/$$/fd/3
+    # echo arguments to both the log and the console, without the credentials of
+    # list URLs. An encrypted upstream server (tls://name@address) is kept as it is
+    echo -e "${@}" | sed -E \
+        -e 's,://[^/ ]*:[^/ ]*@,://<removed>@,g' \
+        -e 's,(https?|s?ftps?)://[^/ ]*@([[:alpha:]]),\1://<removed>@\2,g' | tee -a /proc/$$/fd/3
 }
 
 copy_to_debug_log() {
@@ -611,11 +614,8 @@ check_required_ports() {
     done < <( ss --listening --numeric --tcp --udp --processes --no-header )
 
     local ports_configured
-    # Get all configured ports
-    ports_configured="$(pihole-FTL --config "webserver.port")"
-    # Remove all non-didgits, split into an array at ","
-    ports_configured="${ports_configured//[!0-9,]/}"
-    mapfile -d "," -t ports_configured < <(echo "${ports_configured}")
+    # Get all configured ports, without addresses (127.0.0.1:80) and flags (443s)
+    mapfile -t ports_configured < <(pihole-FTL --config "webserver.port" | tr ',' '\n' | sed -E 's/.*://; s/[^0-9]//g')
     # Add port 53
     ports_configured+=("53")
 
@@ -633,7 +633,7 @@ check_required_ports() {
         )"
 
         # Check if the right services are using the right ports
-        if [[ ${ports_configured[*]} =~ ${port_number##*:} ]]; then
+        if [[ " ${ports_configured[*]} " == *" ${port_number##*:} "* ]]; then
             compare_port_to_service_assigned  "${ftl}" "${service_name}" "${protocol_type}:${port_number}"
         else
             # If it's not a default port that Pi-hole needs, just print it out for the user to see
@@ -864,13 +864,15 @@ make_array_from_file() {
     processed=$(read_pihole_file "${filename}" sed -e 's/^\s*#.*$//' -e '/^$/d' "${filename}")
 
     while IFS= read -r line; do
-        # Never log the password hashes or the TOTP secret from pihole.toml: the
+        # Never log the password and token hashes or the TOTP secret from pihole.toml: the
         # log may be uploaded to tricorder (GHSA-qfq3-88xg-765w). An empty value
         # is shown as-is, so the log still tells whether one is set.
-        if [[ "${line}" =~ ^([[:space:]]*(pwhash|app_pwhash|totp_secret)[[:space:]]*=)[[:space:]]*(.*)$ ]] && \
+        if [[ "${line}" =~ ^([[:space:]]*(pwhash|app_pwhash|totp_secret|tokenHash)[[:space:]]*=)[[:space:]]*(.*)$ ]] && \
             [[ "${BASH_REMATCH[3]}" != '""'* ]]; then
             line="${BASH_REMATCH[1]} \"<removed>\""
         fi
+        # log_write interprets backslash escapes, keep those of the file
+        line="${line//\\/\\\\}"
         # If the string contains "### CHANGED", highlight this part in red
         log_write "   ${line//### CHANGED/${COL_RED}### CHANGED${COL_NC}}"
         ((i++))
@@ -1027,14 +1029,14 @@ head_tail_log() {
     mapfile -t log_head < <(read_pihole_file "${filename}" head -n "${qty}" "${filename}")
     log_write "   ${COL_CYAN}-----head of ${filebasename}------${COL_NC}"
     for head_line in "${log_head[@]}"; do
-        log_write "   ${head_line}"
+        log_write "   ${head_line//\\/\\\\}"
     done
     log_write ""
     local log_tail=()
     mapfile -t log_tail < <(read_pihole_file "${filename}" tail -n "${qty}" "${filename}")
     log_write "   ${COL_CYAN}-----tail of ${filebasename}------${COL_NC}"
     for tail_line in "${log_tail[@]}"; do
-        log_write "   ${tail_line}"
+        log_write "   ${tail_line//\\/\\\\}"
     done
     # Set the IFS back to what it was
     IFS="${OLD_IFS}"
@@ -1059,6 +1061,8 @@ show_db_entries() {
     )
 
     for line in "${entries[@]}"; do
+        # log_write interprets backslash escapes, keep those of the database
+        line="${line//\\/\\\\}"
         # Use gray color for "no". Normal color for "yes"
         line=${line//--no---/${COL_GRAY}  no   ${COL_NC}}
         line=${line//--yes--/  yes  }
@@ -1102,6 +1106,8 @@ show_FTL_db_entries() {
     )
 
     for line in "${entries[@]}"; do
+        # log_write interprets backslash escapes, keep those of the database
+        line="${line//\\/\\\\}"
         log_write "   ${line}"
     done
 

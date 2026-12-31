@@ -105,6 +105,11 @@ EOF
         run _check_perm r /usr/local/share/man/man8/pihole.8; assert_success
     fi
 
+    # The web interface is served by the pihole user
+    run _check_perm x /var/www; assert_success
+    run _check_perm x /var/www/html; assert_success
+    run _check_perm r /var/www/html/admin/login.lp; assert_success
+
     run _check_perm x /etc/cron.d/; assert_success
     run _check_perm r /etc/cron.d/; assert_success
     run _check_perm r /etc/cron.d/pihole; assert_success

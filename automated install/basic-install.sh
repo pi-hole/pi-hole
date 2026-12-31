@@ -650,6 +650,20 @@ is_web_interface_repo() {
     esac
 }
 
+# Use the configured location of the web interface if there is a checkout of it.
+# Otherwise, webInterfaceDir stays at the default location.
+use_configured_web_dir() {
+    [[ -f "${PI_HOLE_V6_CONFIG}" && -f "${PI_HOLE_INSTALL_DIR}/utils.sh" ]] || return 0
+    # import getFTLConfigValue from utils.sh
+    # shellcheck source="./advanced/Scripts/utils.sh"
+    source "${PI_HOLE_INSTALL_DIR}/utils.sh"
+    local dir
+    dir="$(getFTLConfigValue "webserver.paths.webroot")$(getFTLConfigValue "webserver.paths.webhome")"
+    if is_web_interface_repo "${dir}"; then
+        webInterfaceDir="${dir%/}"
+    fi
+}
+
 mark_repos_safe() {
     # The updatechecker cron job runs as the unprivileged "pihole" user so that
     # root never writes into the pihole-owned /etc/pihole directory (see
@@ -1494,8 +1508,8 @@ disable_service() {
         # use that to disable the service
         systemctl -q disable --now "${1}"
     elif is_command openrc; then
-        rc-update del "${1}" "${2:-default}" &> /dev/null
-
+        # Fails if the service is not enabled
+        rc-update del "${1}" "${2:-default}" &> /dev/null || true
     else
         # Otherwise, use update-rc.d to accomplish this
         update-rc.d "${1}" disable >/dev/null
@@ -2061,18 +2075,20 @@ clone_or_reset_repos() {
         else
             printf "  %b Not resetting %s: it is not a root-owned checkout of %s (%s)\\n" "${CROSS}" "${webInterfaceDir}" "${webInterfaceGitUrl}" "${WEB_REPO_PROBLEM}"
         fi
-    # Otherwise, a fresh installation is happening
+    # Otherwise, this is a fresh installation or an update to other branches
     else
-        # so get git files for Core
+        use_configured_web_dir
+
+        # Get git files for Core
         getGitFiles ${PI_HOLE_LOCAL_REPO} ${piholeGitUrl} ||
             {
                 printf "  %b Unable to clone %s into %s, unable to continue%b\\n" "${COL_RED}" "${piholeGitUrl}" "${PI_HOLE_LOCAL_REPO}" "${COL_NC}"
                 exit 1
             }
         # get the Web git files
-        getGitFiles ${webInterfaceDir} ${webInterfaceGitUrl} ||
+        getGitFiles "${webInterfaceDir}" ${webInterfaceGitUrl} ||
             {
-                printf "  %b Unable to clone %s into ${webInterfaceDir}, exiting installer%b\\n" "${COL_RED}" "${webInterfaceGitUrl}" "${COL_NC}"
+                printf "  %b Unable to clone %s into %s, exiting installer%b\\n" "${COL_RED}" "${webInterfaceGitUrl}" "${webInterfaceDir}" "${COL_NC}"
                 exit 1
             }
     fi
@@ -2101,13 +2117,13 @@ FTLinstall() {
     local str="Downloading and Installing FTL"
     printf "  %b %s..." "${INFO}" "${str}"
 
-    # Move into the temp ftl directory
-    pushd "$(mktemp -d)" >/dev/null || {
+    # Move into the temp ftl directory. It is removed at the end, so it must never
+    # be the directory the user is in
+    local tempdir
+    if ! tempdir="$(mktemp -d)" || ! pushd "${tempdir}" >/dev/null; then
         printf "Unable to make temporary directory for FTL binary download\\n"
         return 1
-    }
-    local tempdir
-    tempdir="$(pwd)"
+    fi
     local ftlBranch
     local url
 
@@ -2138,6 +2154,16 @@ FTLinstall() {
             # Before stopping FTL, we download the macvendor database
             download_macvendor_db || true
 
+            # Copy the new version next to the current one first, with the correct
+            # permissions. If this fails, e.g., as the disk is full, FTL keeps running
+            if ! install -T -m 0755 "${binary}" /usr/bin/pihole-FTL.new; then
+                rm -f /usr/bin/pihole-FTL.new
+                popd >/dev/null || true
+                printf "%b  %b %s\\n" "${OVER}" "${CROSS}" "${str}"
+                printf "  %b Error: Unable to write the new FTL binary to /usr/bin%b\\n" "${COL_RED}" "${COL_NC}"
+                remove_dir "${tempdir}"
+                return 1
+            fi
 
             # If the binary already exists in /usr/bin, then we need to stop the service
             # If the binary does not exist (fresh installs), then we can skip this step.
@@ -2145,8 +2171,8 @@ FTLinstall() {
                 stop_service pihole-FTL >/dev/null
             fi
 
-            # Install the new version with the correct permissions
-            install -T -m 0755 "${binary}" /usr/bin/pihole-FTL
+            # Install the new version
+            mv -f /usr/bin/pihole-FTL.new /usr/bin/pihole-FTL
 
             # Move back into the original directory the user was in
             popd >/dev/null || {
@@ -2516,6 +2542,10 @@ check_service_command() {
 }
 
 main() {
+    # The directories created below must be accessible for other users, e.g., the
+    # pihole user. Files that have to be private are created with an explicit mode
+    umask 022
+
     ######## FIRST CHECK ########
     # Must be root to install
     local str="Root user check"
@@ -2703,7 +2733,9 @@ main() {
         # gravity altogether. This may be a very long running task needlessly blocking
         # the update process.
         # Only do this on updates, not on fresh installs as the database does not exit yet
-        /opt/pihole/gravity.sh --upgrade
+        # This fails while another gravity run holds the lock. FTL has to be restarted in
+        # any case, and the next gravity run upgrades the database as well
+        /opt/pihole/gravity.sh --upgrade || true
     fi
 
     printf "  %b Restarting services...\\n" "${INFO}"
@@ -2749,6 +2781,13 @@ main() {
         if [ -n "${PIHOLE_INTERFACE}" ]; then
             setFTLConfigValue "dns.interface" "${PIHOLE_INTERFACE}"
         fi
+
+        # If this is a fresh install, we will set a random password.
+        # Users can change this password after installation if they wish
+        # Do this before running gravity, which can fail or be aborted by the user
+        pw=$(tr -dc _A-Z-a-z-0-9 </dev/urandom | head -c 8)
+        pihole setpassword "${pw}" > /dev/null
+        printf "  %b Web Interface password: %b%s%b\\n" "${INFO}" "${COL_GREEN}" "${pw}" "${COL_NC}"
     fi
 
     # Download and compile the aggregated block list
@@ -2761,11 +2800,6 @@ main() {
 
         # Get the Web interface port, return only the first port and strip all non-numeric characters
         WEBPORT=$(getFTLConfigValue webserver.port|cut -d, -f1 | tr -cd '0-9')
-
-        # If this is a fresh install, we will set a random password.
-        # Users can change this password after installation if they wish
-        pw=$(tr -dc _A-Z-a-z-0-9 </dev/urandom | head -c 8)
-        pihole setpassword "${pw}" > /dev/null
 
         # Explain to the user how to use Pi-hole as their DNS server
         printf "\\n  %b You may now configure your devices to use the Pi-hole as their DNS server\\n" "${INFO}"

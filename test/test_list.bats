@@ -121,3 +121,27 @@ list_fn() {
     assert_line "  - https://lists.example.com/a,b (block)"
     assert_line "    - target.example.com"
 }
+
+@test "list.sh turns a wildcard into a regex that matches the queried names" {
+    sed -n '/^CreateDomainList() {$/,/^}$/p' /opt/pihole/list.sh > "${BATS_TEST_TMPDIR}/wildcard-function.sh"
+    # pihole-FTL only converts names in a UTF-8 locale
+    # shellcheck disable=SC2016 # Expand the variables inside the child shell.
+    run bash -c '
+        pihole-FTL() { [[ "${LC_ALL}" == C.UTF-8 && "$*" == "idn2 münchen.de" ]] && echo xn--mnchen-3ya.de; }
+        source "$1"
+        export LC_ALL=C
+        wildcard=true
+        domList=()
+        for domain in example.com "*.example.com" münchen.de "*.münchen.de" "bad ü"; do CreateDomainList "${domain}"; done
+        wildcard=false
+        CreateDomainList "*.example.com"
+        printf "%s\n" "${domList[@]}"
+    ' bash "${BATS_TEST_TMPDIR}/wildcard-function.sh"
+    assert_success
+    assert_output '(\.|^)example\.com$
+(\.|^)example\.com$
+(\.|^)xn--mnchen-3ya\.de$
+(\.|^)xn--mnchen-3ya\.de$
+(\.|^)bad ü$
+*.example.com'
+}
