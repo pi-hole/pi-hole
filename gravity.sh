@@ -96,8 +96,16 @@ gravity_build_tree() {
   str="Building ${table} tree"
   echo -ne "  ${INFO} ${str}..."
 
+  # SQLite sizes the sorter from the main database cache, so attach the file and
+  # limit only its page cache. A failed build is discarded before the swap.
+  local db_sql=${gravityTEMPfile//"'"/"''"}
+
   # The index is intentionally not UNIQUE as poor quality adlists may contain domains more than once
-  output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "CREATE INDEX idx_${table} ON ${table} (domain, adlist_id);"; } 2>&1)
+  output=$({ pihole-FTL sqlite3 -ni :memory: "
+    ATTACH DATABASE '${db_sql}' AS build;
+    PRAGMA build.cache_size=256;
+    PRAGMA build.journal_mode=MEMORY;
+    CREATE INDEX build.idx_${table} ON ${table} (domain, adlist_id);"; } 2>&1 >/dev/null)
   status="$?"
 
   if [[ "${status}" -ne 0 ]]; then

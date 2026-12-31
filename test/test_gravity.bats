@@ -704,6 +704,12 @@ gravity_with_curl_stub() {
     run pihole-FTL sqlite3 "${gravityDir}/gravity.db" "SELECT domain FROM domainlist JOIN domainlist_by_group ON domainlist_id = id;"
     assert_output "added.during.gravity"
 
+    # Both indexes must end up in the file at the quoted path
+    run pihole-FTL sqlite3 "${gravityDir}/gravity.db" "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name IN ('gravity', 'antigravity') ORDER BY name;"
+    assert_success
+    assert_line --index 0 "idx_antigravity"
+    assert_line --index 1 "idx_gravity"
+
     rm -rf "${gravityDir}"
 }
 
