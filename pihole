@@ -102,8 +102,7 @@ updatePiholeFunc() {
     unsupportedFunc
   else
     shift
-    "${PI_HOLE_SCRIPT_DIR}"/update.sh "$@"
-    exit 0
+    exec "${PI_HOLE_SCRIPT_DIR}"/update.sh "$@"
   fi
 }
 
@@ -111,8 +110,7 @@ repairPiholeFunc() {
   if [ -n "${DOCKER_VERSION}" ]; then
     unsupportedFunc
   else
-    /etc/.pihole/automated\ install/basic-install.sh --repair
-    exit 0;
+    exec /etc/.pihole/automated\ install/basic-install.sh --repair
   fi
 }
 
