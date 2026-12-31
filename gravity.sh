@@ -966,10 +966,20 @@ gravity_ShowCount() {
   echo ""
   gravity_Table_Count "gravity" "gravity domains"
   gravity_Table_Count "antigravity" "antigravity domains"
-  gravity_Table_Count "domainlist WHERE type = 1 AND enabled = 1" "exact denied domains"
-  gravity_Table_Count "domainlist WHERE type = 3 AND enabled = 1" "regex denied filters"
-  gravity_Table_Count "domainlist WHERE type = 0 AND enabled = 1" "exact allowed domains"
-  gravity_Table_Count "domainlist WHERE type = 2 AND enabled = 1" "regex allowed filters"
+  local counts exact_denied regex_denied exact_allowed regex_allowed
+  counts="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "
+    SELECT COUNT(*) FILTER (WHERE type = 1),
+           COUNT(*) FILTER (WHERE type = 3),
+           COUNT(*) FILTER (WHERE type = 0),
+           COUNT(*) FILTER (WHERE type = 2)
+    FROM domainlist
+    WHERE enabled = 1;
+  ")"
+  IFS='|' read -r exact_denied regex_denied exact_allowed regex_allowed <<< "${counts}"
+  echo -e "  ${INFO} Number of exact denied domains: ${exact_denied}"
+  echo -e "  ${INFO} Number of regex denied filters: ${regex_denied}"
+  echo -e "  ${INFO} Number of exact allowed domains: ${exact_allowed}"
+  echo -e "  ${INFO} Number of regex allowed filters: ${regex_allowed}"
   echo ""
 }
 
