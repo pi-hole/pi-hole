@@ -19,7 +19,7 @@
 
 TestAPIAvailability() {
 
-    local chaos_api_list authResponse authStatus authData apiAvailable DNSport
+    local chaos_api_list authResponse authStatus authData apiAvailable DNSport configStatus
 
     # as we are running locally, we can get the port value from FTL directly
     PI_HOLE_SCRIPT_DIR="/opt/pihole"
@@ -27,7 +27,11 @@ TestAPIAvailability() {
     # shellcheck source=./advanced/Scripts/utils.sh
     . "${utilsfile}"
 
-    DNSport=$(getFTLConfigValue dns.port)
+    DNSport=$(getFTLConfigValueStrict dns.port) || {
+        configStatus=$?
+        printf 'Unable to retrieve dns.port (configuration status %s).\n' "${configStatus}" >&2
+        exit "${configStatus}"
+    }
 
     # Query the API URLs from FTL using CHAOS TXT local.api.ftl
     # The result is a space-separated enumeration of full URLs
