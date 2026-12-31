@@ -111,6 +111,7 @@ SUITE_1=(
     test_installer_ftl.bats
     test_network.bats
     test_utils.bats
+    test_api.bats
     test_gravity.bats
     test_list.bats
     test_symlink_safety.bats

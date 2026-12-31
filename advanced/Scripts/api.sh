@@ -160,6 +160,14 @@ LoginAPI() {
             echo "Error: ${sessionMessage}"
         fi
 
+        # Nobody can enter a password without a terminal (for example when the
+        # standard input is /dev/null, as in a cron job). Reading would return at once
+        # and the authentication would fail again and again, so stop.
+        if [ ! -t 0 ]; then
+            echo "Authentication failed and there is no terminal to ask for the password"
+            exit 1
+        fi
+
         if  [ "${1}" = "verbose" ]; then
             # If we are not in verbose mode, no need to print the error message again
             echo "Please enter your Pi-hole password"
@@ -184,7 +192,12 @@ LoginAPI() {
 }
 
 Authentication() {
-    sessionResponse="$(curl --connect-timeout 2 -skS -X POST "${API_URL}auth" --user-agent "Pi-hole cli" --data "{\"password\":\"${password}\", \"totp\":${totp:-null}}" )"
+    # Let jq build the request: a password can contain characters that have to be
+    # escaped in JSON, such as " and \. The second factor has to be a number, anything
+    # else is sent as null.
+    sessionResponse="$(jq -nc --arg password "${password}" --arg totp "${totp:-}" \
+        '{password: $password, totp: ($totp | tonumber? // null)}' |
+        curl --connect-timeout 2 -skS -X POST "${API_URL}auth" --user-agent "Pi-hole cli" --data-binary @- )"
 
     if [ -z "${sessionResponse}" ]; then
         echo "No response from FTL server. Please check connectivity"
