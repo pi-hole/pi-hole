@@ -121,8 +121,8 @@ rotate_gravity_backup() {
 # Take over the list changes made while gravity was running, keeping what this run
 # found out about each list
 gravity_resync_lists() {
-  local resyncGravity
-  resyncGravity="$(cat "${gravityDBresync}")"
+  local target="${1}" resyncGravity
+  resyncGravity="$(<"${gravityDBresync}")" || return 1
   if [[ "${gravityDBfile}" != "${gravityDBfile_default}" ]]; then
     # Replace default gravity script location by custom location, doubling
     # single quotes so the path stays one SQL string literal
@@ -130,19 +130,46 @@ gravity_resync_lists() {
     resyncGravity="${resyncGravity//"${gravityDBfile_default}"/"${gravityDBfile_sql}"}"
   fi
 
-  output=$({ pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <<<"${resyncGravity}"; } 2>&1)
-  status="$?"
-
-  if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to take over list changes made while gravity was running\\n"
-    echo -e "  ${CROSS} ${output}\\n"
+  # An empty database has no download results to keep, so the same resync
+  # copies the old list statistics into the backup unchanged. Only the
+  # unpublished backup uses an in-memory rollback journal.
+  if [[ "${target}" != "${gravityTEMPfile}" ]]; then
+    resyncGravity="PRAGMA journal_mode=MEMORY;
+$(<"${gravityDBschema}")
+DROP TABLE gravity;
+DROP TABLE antigravity;
+${resyncGravity}
+BEGIN;
+INSERT OR REPLACE INTO main.info SELECT * FROM OLD.info;
+DELETE FROM main.sqlite_sequence;
+INSERT INTO main.sqlite_sequence SELECT * FROM OLD.sqlite_sequence;
+COMMIT;"
   fi
+
+  pihole-FTL sqlite3 -ni -bail "${target}" <<<"${resyncGravity}"
+}
+
+# Build the small backup directly. FTL can still be reading the old database
+# even after we have moved the new one into place.
+gravity_backup_database() {
+  local backup="${gravityBCKfile}.new"
+  rm -f "${backup}"
+  if ! output=$(gravity_resync_lists "${backup}" 2>&1 >/dev/null); then
+    echo -e "\\n  ${CROSS} Unable to create gravity backup\\n"
+    echo -e "  ${CROSS} ${output}\\n"
+    rm -f "${backup}"
+    return
+  fi
+  fix_owner_permissions "${backup}"
+
+  # If multiple gravityBCKfile's are present (appended with a number), rotate them
+  # We keep at most 10 backups
+  rotate_gravity_backup
+  mv "${backup}" "${gravityBCKfile}.1"
 }
 
 # Copy data from old to new database file and swap them
 gravity_swap_databases() {
-  gravity_resync_lists
-
   str="Swapping databases"
   echo -ne "  ${INFO} ${str}..."
 
@@ -154,39 +181,30 @@ gravity_swap_databases() {
   availableBlocks=$(stat -f -c "%a" "${gravityDIR}")
   # Number of blocks, used by gravity.db
   gravityBlocks=$(stat -c "%b" "${gravityDBfile}")
-  # Only keep the old database if available disk space is at least twice the size of the existing gravity.db.
-  # Better be safe than sorry...
+  # A hard link needs no space. Only fall back to a copy if available disk space
+  # is at least twice the size of the existing gravity.db. Better be safe than sorry...
   oldAvail=false
-  if [ "${availableBlocks}" -gt "$((gravityBlocks * 2))" ] && [ -f "${gravityDBfile}" ]; then
-    oldAvail=true
-    cp -p "${gravityDBfile}" "${gravityOLDfile}"
-  fi
-
-  # Drop the gravity and antigravity tables + subsequent VACUUM the current
-  # database for compaction
-  output=$({ printf ".timeout 30000\\nDROP TABLE IF EXISTS gravity;\\nDROP TABLE IF EXISTS antigravity;\\nVACUUM;\\n" | pihole-FTL sqlite3 -ni "${gravityDBfile}"; } 2>&1)
-  status="$?"
-
-  if [[ "${status}" -ne 0 ]]; then
-    echo -e "\\n  ${CROSS} Unable to clean current database for backup\\n"
-    echo -e "  ${CROSS} ${output}\\n"
-  else
-    # Check if the backup directory exists
-    if [ ! -d "${gravityBCKdir}" ]; then
-      mkdir -p "${gravityBCKdir}" && chown pihole:pihole "${gravityBCKdir}"
+  if [ -f "${gravityDBfile}" ]; then
+    if ln -f "${gravityDBfile}" "${gravityOLDfile}" 2>/dev/null; then
+      oldAvail=true
+    elif [ "${availableBlocks}" -gt "$((gravityBlocks * 2))" ] && cp -p "${gravityDBfile}" "${gravityOLDfile}"; then
+      oldAvail=true
     fi
-
-    # If multiple gravityBCKfile's are present (appended with a number), rotate them
-    # We keep at most 10 backups
-    rotate_gravity_backup
-
-    # Move the old database to the backup location
-    mv "${gravityDBfile}" "${gravityBCKfile}.1"
   fi
 
+  # Check if the backup directory exists
+  if [ ! -d "${gravityBCKdir}" ]; then
+    mkdir -p "${gravityBCKdir}" && chown pihole:pihole "${gravityBCKdir}"
+  fi
 
-  # Move the new database to the correct location
-  mv "${gravityTEMPfile}" "${gravityDBfile}"
+  gravity_backup_database
+
+  # Pick up list changes made while preparing the backup.
+  if ! output=$(gravity_resync_lists "${gravityTEMPfile}" 2>&1); then
+    echo -e "\\n  ${CROSS} Unable to take over list changes made while gravity was running\\n"
+    echo -e "  ${CROSS} ${output}\\n"
+  fi
+  mv "${gravityTEMPfile}" "${gravityDBfile}" || return 1
   echo -e "${OVER}  ${TICK} ${str}"
 
   if ${oldAvail}; then
