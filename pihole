@@ -217,12 +217,12 @@ Time:
     local error=false
     if [[ "${2}" == *"s" ]]; then
       tt=${2%"s"}
-      if [[ ! "${tt}" =~ ^-?[0-9]+$ ]];then
+      if [[ ! "${tt}" =~ ^[0-9]+$ ]];then
         local error=true
       fi
     elif [[ "${2}" == *"m" ]]; then
       tt=${2%"m"}
-      if [[ "${tt}" =~ ^-?[0-9]+$ ]];then
+      if [[ "${tt}" =~ ^[0-9]+$ ]];then
         tt=$((${tt}*60))
       else
         local error=true
@@ -244,20 +244,26 @@ Time:
   # Send the request
   data=$(PostFTLData "dns/blocking" "{ \"blocking\": ${1}, \"timer\": ${tt} }")
 
-  # Check the response
-  local extra timer
-  extra=" forever"
-  timer="$(echo "${data}"| jq --raw-output '.timer' )"
-  if [[ "${timer}" != "null" ]]; then
-    extra=" for ${timer}s"
-  fi
-  local str
-  str="Pi-hole $(echo "${data}" | jq --raw-output '.blocking')${extra}"
-
   # Logout from the API
   LogoutAPI
 
-  echo -e "${OVER}  ${TICK} ${str}"
+  # Check the response
+  local block_status error extra timer
+  block_status=$(echo "${data}" | jq --raw-output '.blocking // empty' 2>/dev/null)
+  if [[ -z "${block_status}" ]]; then
+    error=$(echo "${data}" | jq --raw-output '.error.message // empty' 2>/dev/null)
+    echo -e "  ${CROSS} Failed to change the blocking status: ${error:-No response from FTL}" >&2
+    exit 1
+  fi
+
+  extra=" forever"
+  # FTL reports the time left, so this can be slightly below the requested time
+  timer=$(echo "${data}" | jq --raw-output '.timer // empty | round' 2>/dev/null)
+  if [[ -n "${timer}" ]]; then
+    extra=" for ${timer}s"
+  fi
+
+  echo -e "${OVER}  ${TICK} Pi-hole ${block_status}${extra}"
   exit 0
 }
 
