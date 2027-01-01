@@ -55,14 +55,15 @@ RestrictSUIDSGID=yes
 
 # System calls: allow what a typical system service needs, plus the clock
 # calls the NTP client uses to set the system time. A denied call fails with
-# EPERM instead of killing FTL
-SystemCallArchitectures=native
+# EPERM instead of killing FTL. SystemCallArchitectures=native is not used, as
+# FTL can be a 64-bit binary on a 32-bit OS (e.g., Raspberry Pi OS)
 SystemCallFilter=@system-service @clock
 SystemCallErrorNumber=EPERM
 
 # Sockets: DNS, DHCP, NTP and the web server need IPv4, IPv6 and Unix
-# sockets, plus netlink for interface and neighbour information
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# sockets, plus netlink for interface and neighbour information. The virtual IP
+# of a cluster is probed and announced through packet sockets
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
 RestrictNamespaces=yes
 # FTL sets its priority with setpriority() (misc.nice), it needs no
 # realtime scheduling
@@ -71,12 +72,9 @@ LockPersonality=yes
 # No memory that is writable and executable at the same time
 MemoryDenyWriteExecute=yes
 
-# Kernel: no loading modules, no reading the kernel log, read-only /proc/sys
-# and /sys, read-only cgroup hierarchy
+# Kernel: no loading modules, no reading the kernel log
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
-ProtectKernelTunables=yes
-ProtectControlGroups=yes
 
 # Devices: only pseudo devices such as /dev/null and /dev/urandom, plus read
 # access to RTCs so FTL can set the hardware clock (ntp.sync.rtc.set).
@@ -113,6 +111,8 @@ ProtectHome=read-only
 #   Stops FTL setting the system clock and the RTC, which breaks the NTP
 #   client. Without the NTP client, @clock can also be removed from
 #   SystemCallFilter=
+# ProtectKernelTunables=yes, ProtectControlGroups=yes
+#   FTL does not start in LXC containers without nesting (seen with systemd 252)
 # ProtectProc=invisible
 #   Hides other processes, so FTL can no longer detect another NTP client
 # ProtectHome=yes

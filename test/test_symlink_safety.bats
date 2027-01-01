@@ -186,6 +186,20 @@ trusted_dirs() {
     done
 }
 
+@test "prestart keeps private keys and the cluster secret readable for the pihole user only" {
+    mkdir -p /etc/pihole/probe
+    touch /etc/pihole/probe/cluster_secret /etc/pihole/probe/tls.pem /etc/pihole/probe/other
+    chmod 0600 /etc/pihole/probe/*
+
+    run sh "${PRESTART}"
+    assert_success
+
+    run stat -c '%a %U' /etc/pihole/probe/cluster_secret /etc/pihole/probe/tls.pem /etc/pihole/probe/other
+    assert_output "600 pihole
+600 pihole
+640 pihole"
+}
+
 @test "prestart does not run its permission fix-up as root" {
     # find builds a list of paths and chmod acts on them afterwards, so if root
     # ran it, the pihole user could swap an entry for a symlink in between.
@@ -332,6 +346,39 @@ uninstall_fn() {
     assert_success
     assert_output --partial "Removed config files"
     assert_not_exists /etc/logrotate.d/pihole
+}
+
+@test "uninstall.sh removes the safe.directory entry of a web interface path with a trailing slash" {
+    git config --system --add safe.directory /srv/admin
+    git config --system --fixed-value --get safe.directory /srv/admin || skip "git is too old for --fixed-value (2.30)"
+    git config --system --add safe.directory /srv/other
+
+    uninstall_fn "PI_HOLE_CONFIG_DIR='${BATS_TEST_TMPDIR}/config'; PI_HOLE_LOCAL_REPO='${BATS_TEST_TMPDIR}/repo'; PI_HOLE_INSTALL_DIR='${BATS_TEST_TMPDIR}/install'; ADMIN_INTERFACE_DIR=/srv/admin/; removePiholeFiles"
+    assert_success
+    assert_equal "$(trusted_dirs)" "/srv/other"
+}
+
+@test "uninstall.sh goes on when a step fails" {
+    # Without the prompt and the list of steps, but with the options the script sets
+    sed -n '/^PI_HOLE_LOCAL_REPO=/,/^######### SCRIPT/p' /opt/pihole/uninstall.sh > "${BATS_TEST_TMPDIR}/uninstall-body.sh"
+    run bash -c "
+        source /opt/pihole/COL_TABLE
+        source '${BATS_TEST_TMPDIR}/uninstall-body.sh'
+        is_command() { false; }
+        PKG_REMOVE=false
+        removeMetaPackage
+        false
+        echo CONTINUED
+    "
+    assert_success
+    assert_output --partial "Unable to remove Pi-hole meta package"
+    assert_line "CONTINUED"
+}
+
+@test "uninstall.sh restores systemd-resolved after FTL has released port 53" {
+    run bash -c "sed -n '/^######### SCRIPT/,\$p' /opt/pihole/uninstall.sh | grep -x -e removeFTL -e restoreResolved"
+    assert_output "removeFTL
+restoreResolved"
 }
 
 @test "uninstall.sh deletes the configured log files and their rotated copies, but nothing next to them" {
@@ -576,6 +623,7 @@ setup_debug_dirs() {
   # Password hash
   pwhash = "$BALLOON-SHA256$v=1$s=1024,t=32$CANARY-PWHASH" ### CHANGED, default = ""
   totp_secret = "CANARY-TOTP"
+  tokenHash = "CANARY-TOKEN" ### CHANGED, default = ""
   app_pwhash = ""
   app_sudo = false
 EOF
@@ -585,9 +633,52 @@ EOF
     refute_output --partial "CANARY"
     assert_output --partial 'pwhash = "<removed>"'
     assert_output --partial 'totp_secret = "<removed>"'
+    assert_output --partial 'tokenHash = "<removed>"'
     # Empty values and other keys are kept
     assert_output --partial 'app_pwhash = ""'
     assert_output --partial "app_sudo = false"
+}
+
+@test "piholeDebug.sh does not log the credentials of list addresses" {
+    debug_fn 'login=user:CANARY
+        log_write "https://${login}@lists.example.com/a http://CANARY-token@lists.example.com/b"
+        log_write "https://user:p@CANARY@192.0.2.1/c https://CANARY@192.0.2.1/d"
+        log_write "tls://dns.example.com@192.0.2.1 https://dns.example.com@[2001:db8::1]:443/dns-query"'
+    assert_success
+    refute_output --partial "CANARY"
+    assert_line "https://<removed>@lists.example.com/a http://<removed>@lists.example.com/b"
+    assert_line "https://<removed>@192.0.2.1/c https://<removed>@192.0.2.1/d"
+    # The name an encrypted upstream server is verified with is no secret
+    assert_line "tls://dns.example.com@192.0.2.1 https://dns.example.com@[2001:db8::1]:443/dns-query"
+}
+
+@test "piholeDebug.sh shows backslashes in regex filters and files as they are" {
+    setup_debug_dirs
+    printf '%s\n' 'value = "a\bads\c\\d"' > /etc/pihole/pihole.toml
+    chown pihole:pihole /etc/pihole/pihole.toml
+
+    debug_fn 'as_pihole() { printf "%s\n" "1 regex-deny ^x{1,3}\cbar" "2 \bads\b"; }; show_db_entries Title query 1; show_FTL_db_entries Title query 1'
+    assert_success
+    assert_equal "$(grep -c -F '1 regex-deny ^x{1,3}\cbar' <<< "${output}")" 2
+    assert_equal "$(grep -c -F '2 \bads\b' <<< "${output}")" 2
+
+    debug_fn 'make_array_from_file /etc/pihole/pihole.toml'
+    assert_line --partial 'value = "a\bads\c\\d"'
+}
+
+@test "piholeDebug.sh only marks ports as wrongly used that are configured" {
+    debug_fn 'pihole-FTL() { echo "127.0.0.1:8080o,[::]:8443os"; }
+        ss() {
+            echo "tcp LISTEN 0 1 0.0.0.0:80 0.0.0.0:* users:((\"nginx\",pid=1,fd=1))"
+            echo "tcp LISTEN 0 1 0.0.0.0:8443 0.0.0.0:* users:((\"nginx\",pid=1,fd=1))"
+            echo "tcp LISTEN 0 1 0.0.0.0:8080 0.0.0.0:* users:((\"pihole-FTL\",pid=2,fd=1))"
+        }
+        COL_RED= COL_NC= COL_GREEN= TICK=[ok] CROSS=[x]
+        check_required_ports'
+    assert_success
+    assert_line --partial "    tcp:0.0.0.0:80 is in use by nginx"
+    assert_line --partial "[x] tcp:0.0.0.0:8443 is in use by nginx"
+    assert_line --partial "[ok] tcp:0.0.0.0:8080 is in use by pihole-FTL"
 }
 
 # Create a root-owned git repository with one commit and the given origin
@@ -677,6 +768,45 @@ run_repair_reset() {
 
     run cat "${BATS_TEST_TMPDIR}/admin/tracked"
     assert_output "tracked"
+}
+
+# Run the installer's repo update as pihole checkout does, with pihole.toml naming
+# the given directory as the web interface
+run_checkout_update() {
+    shim_web_dir "${1}"
+    touch /etc/pihole/pihole.toml
+    run bash -c "
+        PATH='${BATS_TEST_TMPDIR}/shim':\"\${PATH}\"
+        source /opt/pihole/basic-install.sh
+        getGitFiles() { echo \"update \${1}\"; }
+        mark_repos_safe() { :; }
+        clone_or_reset_repos
+    "
+}
+
+@test "the installer started by pihole checkout updates the configured web interface checkout" {
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/admin" https://github.com/pi-hole/web.git
+    run_checkout_update "${BATS_TEST_TMPDIR}/admin"
+    assert_success
+    assert_line "update ${BATS_TEST_TMPDIR}/admin"
+
+    # Another repository is left alone
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/etc" https://example.com/etc.git
+    run_checkout_update "${BATS_TEST_TMPDIR}/etc"
+    assert_success
+    assert_line "update /var/www/html/admin"
+}
+
+@test "pihole checkout looks for the web interface at the configured path" {
+    make_repo_with_origin "${BATS_TEST_TMPDIR}/admin" https://github.com/pi-hole/web.git
+    shim_web_dir "${BATS_TEST_TMPDIR}/admin"
+    touch /etc/pihole/pihole.toml
+    PATH="${BATS_TEST_TMPDIR}/shim:${PATH}" checkout_fn '
+        get_binary_name() { echo pihole-FTL; }
+        warning1() { echo "web: ${webInterfaceDir}"; return 1; }
+        checkout dev'
+    assert_failure
+    assert_line "web: ${BATS_TEST_TMPDIR}/admin"
 }
 
 # Outside BATS_TEST_TMPDIR, which the pihole user cannot reach

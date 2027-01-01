@@ -23,7 +23,7 @@ run_tail_test() {
         }
 
         tail() {
-            [[ "$1" == "-f" ]] || return 2
+            [[ "$1" == "-F" ]] || return 2
             shift
             command tail -n 1 "$@"
         }
@@ -43,6 +43,18 @@ run_tail_test() {
     assert_line "Synthetic DNS regression test"
 }
 
+@test "pihole tail strips the date written by dnsmasq" {
+    logfile="${BATS_TEST_TMPDIR}/test.log"
+    for date in "Jan  1" "Dec 31"; do
+        printf '%s 12:34:56 dnsmasq[123]: Synthetic DNS regression test\n' "${date}" > "$logfile"
+
+        run_tail_test "$logfile"
+
+        assert_success
+        assert_line "12:34:56: Synthetic DNS regression test"
+    done
+}
+
 @test "pihole tail reads a logfile path containing spaces" {
     logfile="${BATS_TEST_TMPDIR}/test log.txt"
     printf 'Synthetic DNS regression test\n' > "$logfile"
@@ -51,4 +63,11 @@ run_tail_test() {
 
     assert_success
     assert_line "Synthetic DNS regression test"
+}
+
+@test "pihole tail reports that no logfile is configured" {
+    run_tail_test ""
+
+    assert_failure 1
+    assert_output --partial "No log file is configured"
 }

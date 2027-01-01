@@ -60,8 +60,14 @@ Options:
 
 CreateDomainList() {
     # Format domain into regex filter if requested
-    local dom=${1}
+    local dom=${1} punycode
     if [[ "${wildcard}" == true ]]; then
+        # The regex matches all subdomains without a leading "*."
+        dom="${dom#\*.}"
+        # Queries contain the punycode form of internationalized domains
+        if [[ "${dom}" == *[^[:ascii:]]* ]]; then
+            punycode="$(LC_ALL=C.UTF-8 pihole-FTL idn2 "${dom}" 2>/dev/null)" && dom="${punycode}"
+        fi
         dom="(\\.|^)${dom//\./\\.}$"
     fi
     domList=("${domList[@]}" "${dom}")

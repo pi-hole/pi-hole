@@ -256,3 +256,90 @@ macvendor_run() {
     assert_output "NEW DATABASE"
     assert_equal "$(ls -A "${BATS_TEST_TMPDIR}/config")" "macvendor.db"
 }
+
+# Run FTLinstall in ${BATS_TEST_TMPDIR}/user with a fake download
+run_ftlinstall() {
+    mkdir -p "${BATS_TEST_TMPDIR}/user"
+    run bash -c "
+        cd '${BATS_TEST_TMPDIR}/user'
+        source /opt/pihole/basic-install.sh
+        set +e
+        curl() {
+            case \"\$*\" in
+                *.sha1) sha1sum pihole-FTL-amd64 > pihole-FTL-amd64.sha1 ;;
+                *) echo binary > pihole-FTL-amd64 ;;
+            esac
+        }
+        as_pihole() { :; }
+        stop_service() { echo \"stop \${1}\" >&2; }
+        ${1}
+        FTLinstall pihole-FTL-amd64 || echo \"status \$?\"
+    "
+}
+
+@test "FTLinstall keeps the directory of the user when there is no temporary directory" {
+    run_ftlinstall "export TMPDIR=/no/such/dir"
+    assert_output --partial "Unable to make temporary directory"
+    assert_output --partial "status 1"
+    assert [ -d "${BATS_TEST_TMPDIR}/user" ]
+}
+
+@test "FTLinstall keeps the installed binary and FTL running when the new one cannot be written" {
+    [[ -e /usr/bin/pihole-FTL ]] || touch /usr/bin/pihole-FTL
+    local before
+    before="$(sha256sum /usr/bin/pihole-FTL)"
+
+    # Like on a full disk, a part of the file is written
+    run_ftlinstall 'install() { echo part > "${*: -1}"; return 1; }'
+    assert_output --partial "Unable to write the new FTL binary"
+    assert_output --partial "status 1"
+    refute_output --partial "stop pihole-FTL"
+    assert_equal "$(sha256sum /usr/bin/pihole-FTL)" "${before}"
+    assert [ ! -e /usr/bin/pihole-FTL.new ]
+}
+
+# Run a part of the installer's main(), from the first to the last given line, with
+# gravity.sh and the services replaced
+run_main_part() {
+    sed -n "/^    ${1}\$/,/^    ${2}\$/p" /opt/pihole/basic-install.sh |
+        sed 's|/opt/pihole/gravity.sh|gravity|' > "${BATS_TEST_TMPDIR}/main-part.sh"
+    run bash -c "
+        source /opt/pihole/basic-install.sh
+        gravity() { echo \"gravity \$*\"; return 1; }
+        runGravity() { gravity run; }
+        enable_service() { echo \"enable \$1\"; }
+        restart_service() { echo \"restart \$1\"; }
+        setFTLConfigValue() { :; }
+        pihole() { echo \"pihole \$1\" >&2; }
+        fresh_install=${3}
+        part() { source '${BATS_TEST_TMPDIR}/main-part.sh'; }
+        part
+    "
+}
+
+@test "installer restarts FTL when the gravity database cannot be upgraded now" {
+    run_main_part "# Creating\/updating gravity database needs pihole-FTL installed" "restart_service pihole-FTL" false
+    assert_success
+    assert_line "gravity --upgrade"
+    assert_line "restart pihole-FTL"
+}
+
+@test "installer sets the web password before running gravity" {
+    run_main_part "restart_service pihole-FTL" "runGravity" true
+    assert_failure
+    assert_line --index 1 "pihole setpassword"
+    assert_line --index 2 --partial "Web Interface password:"
+    assert_line --index 3 "gravity run"
+}
+
+@test "installer goes on when a service to be disabled is not enabled (OpenRC)" {
+    run bash -c "
+        source /opt/pihole/basic-install.sh
+        is_command() { [[ \"\${1}\" == openrc ]]; }
+        rc-update() { return 1; }
+        disable_service crond
+        echo CONTINUED
+    "
+    assert_success
+    assert_line "CONTINUED"
+}

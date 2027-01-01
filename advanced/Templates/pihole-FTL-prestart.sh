@@ -15,6 +15,7 @@ as_pihole() {
 #   directories:           rwxr-xr-x (so pihole can access subdirs)
 #   files:                 rw-r----- (u+rw g+r)
 #   TLS .pem/.crt files:   rw------- (u+rw *only*, they may contain private keys)
+#   cluster_secret:        rw------- (u+rw *only*, it gives access to every node)
 #
 # The chown above made the pihole user the owner of both trees, so pihole can
 # rearrange them freely. find only builds a list of paths and chmod acts on
@@ -26,8 +27,8 @@ as_pihole() {
 # A failure here is deliberately non-fatal so it can never prevent FTL starting.
 as_pihole '
     find /etc/pihole/ /var/log/pihole/ -type d -exec chmod 0755 {} +
-    find /etc/pihole/ /var/log/pihole/ -type f ! \( -name "*.pem" -o -name "*.crt" \) -exec chmod 0640 {} +
-    find /etc/pihole/ -type f \( -name "*.pem" -o -name "*.crt" \) -exec chmod 0600 {} +
+    find /etc/pihole/ /var/log/pihole/ -type f ! \( -name "*.pem" -o -name "*.crt" -o -name "cluster_secret" \) -exec chmod 0640 {} +
+    find /etc/pihole/ -type f \( -name "*.pem" -o -name "*.crt" -o -name "cluster_secret" \) -exec chmod 0600 {} +
 ' || true
 
 # Ensure the version and DHCP lease files exist and are readable by all local

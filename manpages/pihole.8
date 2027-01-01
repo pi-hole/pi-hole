@@ -5,7 +5,7 @@ Pi-hole : A black-hole for internet advertisements
 .br
 .SH "SYNOPSIS"
 
-\fBpihole\fR (\fB-allow\fR|\fB-deny\fR) [options] domain(s)
+\fBpihole\fR (\fBallow\fR|\fBdeny\fR) [options] domain(s)
 .br
 \fBpihole\fR (\fB--allow-regex\fR|\fB--regex\fR) [options] domain(s)
 .br
@@ -131,9 +131,9 @@ Available commands and options:
 
     (Query options):
 .br
-      -partial          Search the adlists for partially matching domains
+      --partial         Search the adlists for partially matching domains
 .br
-      -all              Return all query matches within a adlists
+      --all             Return all query matches within the adlists
 .br
 
 \fB-h, --help, help\fR
@@ -166,7 +166,7 @@ Available commands and options:
 
 \fB-v, version\fR
 .br
-    Show installed versions of Pi-hole, Web Interface &amp; FTL
+    Show installed versions of Pi-hole, Web Interface & FTL
 .br
 
 \fBsetpassword\fR
@@ -228,8 +228,8 @@ Available commands and options:
 .br
       master            Update subsystems to the latest stable release
 .br
-      dev               Update subsystems to the latest development
-                        release
+      dev               Update all subsystems to the latest development
+                        release (only without a repo option)
 .br
       branchname        Update subsystems to the specified branchname
 .br
@@ -312,7 +312,7 @@ Switching Pi-hole subsystem branches
     Switch to master branch
 .br
 
-\fBpihole checkout core dev\fR
+\fBpihole checkout core development\fR
 .br
     Switch to core development branch
 .br

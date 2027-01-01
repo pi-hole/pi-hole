@@ -26,9 +26,9 @@ elif version_ge "${curlVersion}" "7.75.0"; then
     curl775=true
 fi
 
-# Really old curl versions miss a fix for using --etag-save and --etag-compare together (https://github.com/curl/curl/pull/5180)
-# Fixed in curl 7.70.0 - April 29 2020
-if version_ge "${curlVersion}" "7.70.0"; then
+# ETags are supported as of curl 7.68.0. Gravity saves them to a separate file, so the
+# --etag-save/--etag-compare bug fixed in curl 7.70.0 (https://github.com/curl/curl/pull/5180) does not apply
+if version_ge "${curlVersion}" "7.68.0"; then
     curl_etag_support=true
 fi
 
@@ -75,7 +75,7 @@ teardown() {
 @test "Gravity keeps the live database when reading the enabled lists fails" {
     /opt/pihole/gravity.sh --newdb
     /opt/pihole/gravity.sh --addadlist 'file:///etc/pihole/read-test.txt'
-    pihole-FTL sqlite3 /etc/pihole/gravity.db "INSERT INTO gravity VALUES ('keep.example.com', 1);"
+    command pihole-FTL sqlite3 /etc/pihole/gravity.db "INSERT INTO gravity VALUES ('keep.example.com', 1);"
 
     run bash -c '
         pihole-FTL() {
@@ -189,30 +189,6 @@ gravity_with_curl_stub() {
 
     run pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT domain FROM gravity;'
     assert_output "full.example.com"
-}
-
-@test "Gravity drops the ETag of a download it could not use" {
-    local list=/etc/pihole/listsCache/list.1.cache.example.com.domains
-    /opt/pihole/gravity.sh --newdb
-    /opt/pihole/gravity.sh --addadlist 'https://cache.example.com/list'
-    mkdir -p /etc/pihole/listsCache
-
-    # An empty reply and an aborted transfer, curl saved the new ETag in both cases
-    local result
-    for result in 'echo "200;"' 'echo "200;transfer closed"; return 18'; do
-        echo cached.example.com > "${list}"
-        echo '"old"' > "${list}.etag"
-        chown -R pihole:pihole /etc/pihole/listsCache
-
-        # shellcheck disable=SC2016
-        run gravity_with_curl_stub "${list}" 'echo new > "${LIST}.etag"; '"${result}"
-        assert_success
-        assert_line --partial "using previously cached list"
-        assert_file_not_exists "${list}.etag"
-
-        run pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT domain FROM gravity;'
-        assert_output "cached.example.com"
-    done
 }
 
 @test "Local adlist is successfully added to gravity database" {
@@ -634,20 +610,31 @@ gravity_with_curl_stub() {
 }
 
 @test "Gravity restores the database from a backup if copying the old data fails" {
-    # Create a client with a custom group, keep it in backup no. 1, then break the current database
+    # Create a list and a client with a custom group, keep them in backup no. 1, then break the current database
     run bash -c "
         rm -rf /etc/pihole/gravity_backups
+        echo 'restored.example.com' > /tmp/restore.txt
+        chmod 644 /tmp/restore.txt
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist 'file:///tmp/restore.txt'
         pihole -g >/dev/null
         pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO [group] (name) VALUES ('restore test'); INSERT INTO client (ip) VALUES ('10.1.2.3'); INSERT INTO client_by_group (client_id, group_id) SELECT c.id, g.id FROM client c, [group] g WHERE c.ip = '10.1.2.3' AND g.name = 'restore test';\"
         pihole -g >/dev/null
         pihole-FTL sqlite3 /etc/pihole/gravity.db 'DROP TABLE client_by_group;'
         pihole -g
     "
+    rm -f /tmp/restore.txt
     assert_success
     assert_line --partial "${CROSS} Unable to copy data from /etc/pihole/gravity.db to /etc/pihole/gravity.db_temp"
     assert_line --partial "${INFO} Attempting to restore previous database from backup no. 1"
     assert_line --partial "${TICK} Successfully restored from backup (/etc/pihole/gravity_backups/gravity.db.1 at"
+    assert_line --partial "${INFO} Target: file:///tmp/restore.txt"
+    assert_line --partial "${INFO} Number of gravity domains: 1 (1 unique domains)"
     assert_line --partial "${TICK} Done."
+
+    # FTL uses the old database until the swap, so it has to keep its domains
+    run pihole-FTL sqlite3 /etc/pihole/gravity_old.db "SELECT domain FROM gravity;"
+    assert_output "restored.example.com"
 
     run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT g.name FROM client_by_group cg JOIN client c ON c.id = cg.client_id JOIN [group] g ON g.id = cg.group_id WHERE c.ip = '10.1.2.3' AND g.id > 0;"
     assert_output "restore test"
@@ -728,6 +715,57 @@ gravity_with_curl_stub() {
     # The download itself is attempted, it fails because the host does not exist
     assert_line --partial "Retrieval failed"
     assert_line --partial "${TICK} Done."
+}
+
+# Run gravity for a list whose domain is blocked, with a fake dig which knows the
+# domain on upstream servers only. It prints its arguments for those.
+# $1: dns.upstreams, $2: dns.blocking.mode, $3: answer of dig to a blocked query
+# shellcheck disable=SC2016 # Expand the variables inside the child shell.
+run_gravity_blocked_domain() {
+    run env UPSTREAMS="$1" MODE="$2" ANSWER="$3" bash -c '
+        mkdir -p /tmp/fakedig
+        printf "%s\n" "#!/bin/bash" \
+            "if [[ \"\$1\" == @* ]]; then echo \"dig: \$*\" >&2; echo 127.0.0.1; else echo \"$ANSWER\"; fi" > /tmp/fakedig/dig
+        chmod 755 /tmp/fakedig /tmp/fakedig/dig
+        source /opt/pihole/utils.sh
+        setFTLConfigValue dns.upstreams "$UPSTREAMS" > /dev/null
+        setFTLConfigValue dns.blocking.mode "$MODE" > /dev/null
+        /opt/pihole/gravity.sh --newdb
+        /opt/pihole/gravity.sh --addadlist "http://blocked.example.com/list.txt"
+        PATH="/tmp/fakedig:${PATH}" pihole -g
+        setFTLConfigValue dns.upstreams "[]" > /dev/null
+        setFTLConfigValue dns.blocking.mode NULL > /dev/null
+        rm -rf /tmp/fakedig
+    '
+    assert_success
+    refute_line --partial "Unable to resolve"
+}
+
+@test "Gravity uses the first plain upstream server for a blocked list domain" {
+    run_gravity_blocked_domain '["tls://dns.example@192.0.2.1", "192.0.2.2#5353", "192.0.2.3"]' NULL 0.0.0.0
+    assert_line --partial "blocked.example.com is blocked by one of your lists. Using DNS server 192.0.2.2#5353 instead"
+    assert_line "dig: @192.0.2.2 -p 5353 +short blocked.example.com"
+}
+
+@test "Gravity asks an encrypted upstream server over TLS for a blocked list domain" {
+    run_gravity_blocked_domain '["tls://dns.example@192.0.2.1"]' NULL 0.0.0.0
+    assert_line --partial "Using DNS server tls://dns.example@192.0.2.1 instead"
+    assert_line "dig: @192.0.2.1 -p 853 +short +tls +tls-ca +tls-hostname=dns.example blocked.example.com"
+
+    run_gravity_blocked_domain '["https://dns.example@[2001:db8::1]#8443/query"]' NULL 0.0.0.0
+    assert_line "dig: @2001:db8::1 -p 8443 +short +https=/query +tls-ca +tls-hostname=dns.example blocked.example.com"
+
+    run_gravity_blocked_domain '["h3://[2001:db8::1]"]' NULL 0.0.0.0
+    assert_line "dig: @2001:db8::1 -p 443 +short +https=/dns-query +tls-ca +tls-hostname=2001:db8::1 blocked.example.com"
+}
+
+@test "Gravity detects a blocked list domain in blocking mode NX" {
+    run_gravity_blocked_domain '["192.0.2.1"]' NX "; EDE: 15 (Blocked): (gravity)"
+    assert_line --partial "blocked.example.com is blocked by one of your lists. Using DNS server 192.0.2.1 instead"
+
+    # A name which does not exist in DNS may still be known to this host
+    run_gravity_blocked_domain '["192.0.2.1"]' NX ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1"
+    refute_line --partial "is blocked by one of your lists"
 }
 
 @test "Gravity takes over list changes for a custom database path with single quotes" {
@@ -817,4 +855,279 @@ gravity_with_curl_stub() {
     assert_not_exists "${base}/pwned"
     run cat "${newDir}/list.1.example.com.domains.sha1"
     assert_output "abc  ${newDir}/list.1.example.com.domains"
+}
+
+# Run gravity with one remote list (ID 1). The download is replaced by the given
+# commands: LIST is the cached list, OUTPUT the file curl writes to, ETAG the one it
+# saves the ETag to, and ARGS holds its arguments.
+# shellcheck disable=SC2016 # Expand the variables inside the child shell.
+gravity_with_download() {
+    local download="${1}"
+    shift
+    env LIST="${CACHED_LIST}" DOWNLOAD="${download}" bash -c '
+        dig() { echo 192.0.2.1; }
+        curl() {
+            [[ "$1" == "--connect-timeout" ]] || { command curl "$@"; return; }
+            local OUTPUT="${*: -1}" ETAG="" ARGS=" $* " i
+            for ((i = 1; i < $#; i++)); do
+                [[ "${!i}" == "--etag-save" ]] && { i=$((i + 1)); ETAG="${!i}"; }
+            done
+            eval "${DOWNLOAD}"
+        }
+        export -f dig curl
+        /opt/pihole/gravity.sh "$@"
+    ' bash "$@"
+}
+
+# Create a database with this list and a cached copy of it
+CACHED_LIST=/etc/pihole/listsCache/list.1.cache.example.com.domains
+setup_cached_list() {
+    /opt/pihole/gravity.sh --newdb
+    /opt/pihole/gravity.sh --addadlist "${1:-https://cache.example.com/list}"
+    rm -rf /etc/pihole/listsCache
+    mkdir -p /etc/pihole/listsCache
+    echo old.example.com > "${CACHED_LIST}"
+    echo '"old"' > "${CACHED_LIST}.etag"
+    chown -R pihole:pihole /etc/pihole/listsCache
+}
+
+@test "Gravity keeps the ETag of the cached list if a new download is not complete" {
+    setup_cached_list
+
+    # curl saves the ETag before the transfer is complete, and also for an empty reply
+    local result
+    for result in 'echo part > "${OUTPUT}"; echo "200;closed"; return 18' 'echo "200;"'; do
+        run gravity_with_download 'echo "\"new\"" > "${ETAG}"; '"${result}"
+        assert_success
+        assert_line --partial "using previously cached list"
+        run cat "${CACHED_LIST}" "${CACHED_LIST}.etag"
+        assert_output "old.example.com
+\"old\""
+    done
+
+    # A complete download replaces both
+    run gravity_with_download 'echo "\"new\"" > "${ETAG}"; echo new.example.com > "${OUTPUT}"; echo "200;"'
+    assert_success
+    run cat "${CACHED_LIST}" "${CACHED_LIST}.etag"
+    assert_output "new.example.com
+\"new\""
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "new.example.com"
+}
+
+@test "Gravity does not compare dates if there is an ETag, or anything without a cached list" {
+    setup_cached_list
+    run gravity_with_download 'echo "args:${ARGS}" >&2; echo "304;"'
+    assert_line --regexp "args:.* --etag-compare ${CACHED_LIST}.etag "
+    refute_line --regexp "args:.* -z "
+
+    rm -f "${CACHED_LIST}.etag"
+    run gravity_with_download 'echo "args:${ARGS}" >&2; echo "304;"'
+    assert_line --regexp "args:.* -z ${CACHED_LIST} "
+    refute_line --regexp "args:.* --etag-compare "
+
+    : > "${CACHED_LIST}"
+    echo '"old"' > "${CACHED_LIST}.etag"
+    chown pihole:pihole "${CACHED_LIST}.etag"
+    run gravity_with_download 'echo "args:${ARGS}" >&2; echo new.example.com > "${OUTPUT}"; echo "200;"'
+    assert_line --partial "args:"
+    refute_line --regexp "args:.* (-z|--etag-compare) "
+    assert_line --partial "Number of gravity domains: 1 "
+}
+
+@test "Gravity keeps the cached list if the new one cannot be saved" {
+    setup_cached_list
+    # Like on a full disk: a part is written before mv fails
+    mv() {
+        if [[ "$2" == *.domains.new ]]; then echo part > "$2"; return 1; fi
+        command mv "$@"
+    }
+    export -f mv
+    run gravity_with_download 'echo "\"new\"" > "${ETAG}"; echo new.example.com > "${OUTPUT}"; echo "200;"'
+    unset -f mv
+    assert_success
+    assert_line --partial "${CROSS} Unable to save the list to ${CACHED_LIST}"
+    assert_line --partial "using previously cached list"
+
+    run cat "${CACHED_LIST}" "${CACHED_LIST}.etag"
+    assert_output "old.example.com
+\"old\""
+    assert_file_not_exists "${CACHED_LIST}.new"
+}
+
+@test "Gravity uses the cached list if a local list cannot be copied completely" {
+    echo new.example.com > /tmp/local-list.txt
+    chmod 644 /tmp/local-list.txt
+    setup_cached_list "file:///tmp/local-list.txt"
+    mv "${CACHED_LIST}" /etc/pihole/listsCache/list.1.local.domains
+    cat() {
+        if [[ "$2" == /tmp/local-list.txt ]]; then echo part.example.com; return 1; fi
+        command cat "$@"
+    }
+    export -f cat
+    run /opt/pihole/gravity.sh
+    unset -f cat
+    rm -f /tmp/local-list.txt
+    assert_success
+    assert_line --partial "Retrieval failed / empty list"
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "old.example.com"
+}
+
+@test "Gravity keeps using the cached list if a forced download fails" {
+    setup_cached_list
+    run gravity_with_download 'echo "args:${ARGS}" >&2; echo "404;Not found"; return 22' --force
+    assert_success
+    refute_line --regexp "args:.* (-z|--etag-compare) "
+    assert_line --partial "using previously cached list"
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "old.example.com"
+}
+
+@test "Gravity keeps the current database if the domains of a list cannot be added" {
+    setup_cached_list
+    command pihole-FTL sqlite3 /etc/pihole/gravity.db "INSERT INTO gravity VALUES ('keep.example.com', 1);"
+    pihole-FTL() {
+        if [[ "$2" == parseList ]]; then return 137; fi
+        command pihole-FTL "$@"
+    }
+    export -f pihole-FTL
+    run gravity_with_download 'echo "304;"'
+    unset -f pihole-FTL
+    assert_failure
+    assert_line --partial "${CROSS} Unable to parse list ${CACHED_LIST}"
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "keep.example.com"
+}
+
+@test "Gravity keeps the current database if the lists cache is not writable" {
+    setup_cached_list
+    pihole-FTL sqlite3 /etc/pihole/gravity.db "INSERT INTO gravity VALUES ('keep.example.com', 1);"
+    chown root:root /etc/pihole/listsCache
+    run gravity_with_download 'echo "304;"'
+    chown pihole:pihole /etc/pihole/listsCache
+    assert_failure
+    assert_line --partial "${CROSS} Unable to write to /etc/pihole/listsCache, it must be writable for the user pihole"
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "keep.example.com"
+}
+
+@test "Gravity uses a cached list that is not writable, and replaces it" {
+    setup_cached_list
+    echo "0  ${CACHED_LIST}" > "${CACHED_LIST}.sha1"
+    chown root:root "${CACHED_LIST}" "${CACHED_LIST}.etag" "${CACHED_LIST}.sha1"
+    chmod 644 "${CACHED_LIST}" "${CACHED_LIST}.etag" "${CACHED_LIST}.sha1"
+    for result in 'echo "304;"' 'echo "404;Not found"; return 22'; do
+        run gravity_with_download "${result}"
+        assert_success
+        run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+        assert_output "old.example.com"
+    done
+
+    run gravity_with_download 'echo new.example.com > "${OUTPUT}"; echo "200;"'
+    assert_success
+    refute_output --partial "Permission denied"
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "new.example.com"
+    run stat -c %U "${CACHED_LIST}" "${CACHED_LIST}.sha1"
+    assert_output "pihole
+pihole"
+
+    # An ETag that cannot be read is not sent
+    echo '"old"' > "${CACHED_LIST}.etag"
+    chown root:root "${CACHED_LIST}.etag"
+    chmod 600 "${CACHED_LIST}.etag"
+    run gravity_with_download 'echo "args:${ARGS}" >&2; echo "404;Not found"; return 22'
+    assert_success
+    assert_line --partial "args:"
+    refute_line --regexp "args:.* (-z|--etag-compare) "
+}
+
+@test "Gravity downloads a list again if the cached one is not readable" {
+    setup_cached_list
+    chown root:root "${CACHED_LIST}"
+    chmod 600 "${CACHED_LIST}"
+    run gravity_with_download 'echo "args:${ARGS}" >&2; echo new.example.com > "${OUTPUT}"; echo "200;"'
+    assert_success
+    assert_line --partial "${INFO} Unable to read ${CACHED_LIST}, downloading the list again"
+    assert_line --partial "args:"
+    refute_line --regexp "args:.* (-z|--etag-compare) "
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "new.example.com"
+
+    # Only this list is missing if the download fails
+    chown root:root "${CACHED_LIST}"
+    chmod 600 "${CACHED_LIST}"
+    run gravity_with_download 'echo "404;Not found"; return 22'
+    assert_success
+    assert_line --partial "no cached list available"
+
+    # The same if the file cannot be removed
+    echo old.example.com > "${CACHED_LIST}"
+    chmod 600 "${CACHED_LIST}"
+    chown root:pihole /etc/pihole/listsCache
+    chmod 1775 /etc/pihole/listsCache
+    run gravity_with_download 'echo "304;"'
+    chown pihole:pihole /etc/pihole/listsCache
+    chmod 755 /etc/pihole/listsCache
+    assert_success
+    assert_line --partial "no cached list available"
+}
+
+@test "Gravity uses the port of the list address for a blocked list domain" {
+    local url login="user:123"
+    for url in "http://cache.example.com:8080/list 8080" "https://${login}@cache.example.com/list:1 443" "http://cache.example.com?a=:2 80"; do
+        rm -f /etc/pihole/gravity.db
+        setup_cached_list "${url% *}"
+        dig() { if [[ "$1" == @* ]]; then echo 192.0.2.7; else echo 0.0.0.0; fi; }
+        export -f dig
+        run env DOWNLOAD='' bash -c '
+            curl() {
+                [[ "$1" == "--connect-timeout" ]] || { command curl "$@"; return; }
+                echo "args: $* " >&2
+                return 7
+            }
+            export -f curl
+            /opt/pihole/gravity.sh
+        '
+        unset -f dig
+        assert_line --partial " --resolve cache.example.com:${url#* }:192.0.2.7 "
+    done
+}
+
+@test "Gravity only reads the database FTL is using while copying the lists" {
+    # A group assignment without a list, client or domain is not copied, and not deleted either
+    run bash -c "
+        /opt/pihole/gravity.sh --newdb >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db 'PRAGMA foreign_keys=OFF; INSERT INTO domainlist_by_group VALUES (98, 0); INSERT INTO adlist_by_group VALUES (98, 0); INSERT INTO client_by_group VALUES (98, 0);'
+        before=\$(sha256sum < /etc/pihole/gravity.db)
+        /opt/pihole/gravity.sh >/dev/null
+        [[ \"\$(sha256sum < /etc/pihole/gravity_old.db)\" == \"\${before}\" ]] && echo unchanged
+        pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT (SELECT COUNT(*) FROM domainlist_by_group) + (SELECT COUNT(*) FROM adlist_by_group) + (SELECT COUNT(*) FROM client_by_group);'
+    "
+    assert_success
+    assert_output "unchanged
+0"
+}
+
+@test "Adding lists keeps the ones that are already in the database" {
+    run bash -c "
+        /opt/pihole/gravity.sh --newdb
+        pihole-FTL sqlite3 /etc/pihole/gravity.db \"INSERT INTO adlist (address, comment) VALUES ('https://mine.example.com/list', 'mine');\"
+        /opt/pihole/gravity.sh --addadlist 'https://mine.example.com/list' \"https://new.example.com/it's\"
+    "
+    assert_success
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT address, enabled, comment, group_id FROM adlist JOIN adlist_by_group ON adlist_id = id ORDER BY id;"
+    assert_output "https://mine.example.com/list|1|mine|0
+https://new.example.com/it's|1|Added during install|0"
+}
+
+@test "Gravity does not report a migration of the lists cache if there is nothing to migrate" {
+    rm -rf /etc/pihole/listsCache /etc/pihole/list.*
+    run /opt/pihole/gravity.sh
+    assert_success
+    assert_dir_exists /etc/pihole/listsCache
+    refute_output --partial "lists cache directory"
+    refute_output --partial "list's cache directory"
+    refute_output --partial "${CROSS}"
 }

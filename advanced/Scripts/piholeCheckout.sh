@@ -15,6 +15,7 @@ source "${PI_HOLE_FILES_DIR}/automated install/basic-install.sh"
 
 # webInterfaceGitUrl set in basic-install.sh
 # webInterfaceDir set in basic-install.sh
+# use_configured_web_dir() sourced from basic-install.sh
 # piholeGitURL set in basic-install.sh
 # is_repo() sourced from basic-install.sh
 # check_download_exists sourced from basic-install.sh
@@ -71,6 +72,7 @@ checkout() {
         exit 1;
     fi
 
+    use_configured_web_dir
     if ! is_repo "${webInterfaceDir}" ; then
         echo -e "  ${COL_RED}Error: Web Admin repo is missing from system!"
         echo -e "  Please re-run install script from https://github.com/pi-hole/pi-hole${COL_NC}"

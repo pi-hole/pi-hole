@@ -11,20 +11,42 @@ command_background=true
 pidfile="/run/${RC_SVCNAME}_openrc.pid"
 extra_started_commands="reload"
 
+# Give FTL 60 seconds to stop gracefully
+retry="TERM/60/KILL/5"
 respawn_max=5
 respawn_period=60
-capabilities="^CAP_NET_BIND_SERVICE,^CAP_NET_RAW,^CAP_NET_ADMIN,^CAP_SYS_NICE,^CAP_CHOWN,^CAP_SYS_TIME"
+capabilities="^CAP_NET_BIND_SERVICE,^CAP_NET_RAW,^CAP_NET_ADMIN,^CAP_SYS_NICE,^CAP_CHOWN"
+
+# Can capability bit $1 be granted at all, i.e., is it in the bounding set?
+in_bounding_set() {
+    local bnd
+    bnd="$(sed -n 's/^CapBnd:[[:space:]]*//p' /proc/self/status)"
+    [ "$(( (0x${bnd} >> $1) & 1 ))" -eq 1 ]
+}
+
+# Only the NTP client needs it, and some containers never grant it
+if in_bounding_set 25; then
+    capabilities="${capabilities},^CAP_SYS_TIME"
+fi
 
 depend() {
     want net
     provide dns
 }
 
-checkconfig() {
-    $command -f test
-}
-
 start_pre() {
+    # supervise-daemon reports success even if it cannot grant a capability
+    local cap missing=""
+    for cap in net_bind_service:10 net_raw:13 net_admin:12 sys_nice:23 chown:0; do
+        if ! in_bounding_set "${cap#*:}"; then
+            missing="${missing} CAP_$(echo "${cap%:*}" | tr '[:lower:]' '[:upper:]')"
+        fi
+    done
+    if [ -n "${missing}" ]; then
+        eerror "Not starting ${RC_SVCNAME}, these capabilities cannot be granted on this system:${missing}"
+        return 1
+    fi
+
     sh "${PI_HOLE_SCRIPT_DIR}/pihole-FTL-prestart.sh"
 }
 
@@ -33,8 +55,8 @@ stop_post() {
 }
 
 reload() {
-    checkconfig || return $?
     ebegin "Reloading ${RC_SVCNAME}"
-    start-stop-daemon --signal HUP --pidfile "${pidfile}"
+    # The PID file holds the PID of the supervisor, which passes the signal on
+    supervise-daemon "${RC_SVCNAME}" --signal HUP --pidfile "${pidfile}"
     eend $?
 }

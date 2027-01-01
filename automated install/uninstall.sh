@@ -53,12 +53,25 @@ source "${PI_HOLE_LOCAL_REPO}/automated install/basic-install.sh"
 # restart service() and is_command()
 # PI_HOLE_CONFIG_DIR PI_HOLE_INSTALL_DIR PI_HOLE_LOCAL_REPO
 
+# basic-install.sh enables this option, but a step that fails must not keep the
+# following ones from running
+set +e
+
 removeMetaPackage() {
     # Purge Pi-hole meta package
     echo ""
     echo -ne "  ${INFO} Removing Pi-hole meta package...";
-    eval "${PKG_REMOVE}" "pihole-meta" &> /dev/null;
-    echo -e "${OVER}  ${INFO} Removed Pi-hole meta package";
+    if eval "${PKG_REMOVE}" "pihole-meta" &> /dev/null; then
+        echo -e "${OVER}  ${INFO} Removed Pi-hole meta package";
+    else
+        echo -e "${OVER}  ${CROSS} Unable to remove Pi-hole meta package (pihole-meta)";
+    fi
+
+    # Switch back to busybox cron on alpine if cronie was removed with the package
+    if is_command openrc && [[ -e /etc/init.d/crond && ! -e /etc/init.d/cronie ]]; then
+        enable_service crond
+        restart_service crond
+    fi
 }
 
 removeWebInterface() {
@@ -180,10 +193,10 @@ removePiholeFiles() {
 
     # Remove the git safe.directory entries added for the "pihole"-user updatechecker
     # git exits with 5 when there is no such entry (for example for a web interface
-    # that is not owned by root, see mark_repos_safe), and with set -e that would
-    # stop the uninstallation here
+    # that is not owned by root, see mark_repos_safe)
     for repo in "${PI_HOLE_LOCAL_REPO:-/etc/.pihole}" "${ADMIN_INTERFACE_DIR:-/var/www/html/admin}"; do
-        git config --system --unset-all --fixed-value safe.directory "${repo}" &> /dev/null || true
+        # The entries have no trailing slash
+        git config --system --unset-all --fixed-value safe.directory "${repo%/}" &> /dev/null || true
     done
 
     # Remove logrotate configuration for Pi-hole
@@ -255,12 +268,13 @@ completionMessage() {
 # eg removeFTL relies on scripts removed by removePiholeFiles
 # removeUser relies on commands removed by removeMetaPackage
 # removeDatabases runs as the pihole user, so it must come before removeUser
+# restoreResolved needs port 53, so it must come after removeFTL
 package_manager_detect
 removeWebInterface
 removeCronFiles
-restoreResolved
 removeManPage
 removeFTL
+restoreResolved
 removeDatabases
 removeUser
 removeMetaPackage
