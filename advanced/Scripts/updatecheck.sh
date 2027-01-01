@@ -95,21 +95,33 @@ if [[ "$1" == "reboot" ]]; then
     sleep 30
 fi
 
+# The remote lookups are network bound. Start all of them now, in the background,
+# so they run concurrently instead of one after another, and collect their
+# results (file descriptors 3 to 8) when the values are needed below.
+CORE_BRANCH="$(get_local_branch /etc/.pihole)"
+WEB_BRANCH="$(get_local_branch "${ADMIN_INTERFACE_DIR}")"
+FTL_BRANCH="$(pihole-FTL branch)"
+exec 3< <(get_remote_version pi-hole "${CORE_BRANCH}")
+exec 4< <(get_remote_hash pi-hole "${CORE_BRANCH}")
+exec 5< <(get_remote_version web "${WEB_BRANCH}")
+exec 6< <(get_remote_hash web "${WEB_BRANCH}")
+exec 7< <(get_remote_version FTL "${FTL_BRANCH}")
+exec 8< <(get_remote_hash FTL "${FTL_BRANCH}")
+
 # get Core versions
 
 CORE_VERSION="$(get_local_version /etc/.pihole)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "CORE_VERSION" "${CORE_VERSION}"
 
-CORE_BRANCH="$(get_local_branch /etc/.pihole)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "CORE_BRANCH" "${CORE_BRANCH}"
 
 CORE_HASH="$(get_local_hash /etc/.pihole)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "CORE_HASH" "${CORE_HASH}"
 
-GITHUB_CORE_VERSION="$(get_remote_version pi-hole "${CORE_BRANCH}")"
+GITHUB_CORE_VERSION="$(cat <&3)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_CORE_VERSION" "${GITHUB_CORE_VERSION}"
 
-GITHUB_CORE_HASH="$(get_remote_hash pi-hole "${CORE_BRANCH}")"
+GITHUB_CORE_HASH="$(cat <&4)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_CORE_HASH" "${GITHUB_CORE_HASH}"
 
 # get Web versions
@@ -117,16 +129,15 @@ addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_CORE_HASH" "${GITHUB_CORE_HASH
 WEB_VERSION="$(get_local_version "${ADMIN_INTERFACE_DIR}")"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "WEB_VERSION" "${WEB_VERSION}"
 
-WEB_BRANCH="$(get_local_branch "${ADMIN_INTERFACE_DIR}")"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "WEB_BRANCH" "${WEB_BRANCH}"
 
 WEB_HASH="$(get_local_hash "${ADMIN_INTERFACE_DIR}")"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "WEB_HASH" "${WEB_HASH}"
 
-GITHUB_WEB_VERSION="$(get_remote_version web "${WEB_BRANCH}")"
+GITHUB_WEB_VERSION="$(cat <&5)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_WEB_VERSION" "${GITHUB_WEB_VERSION}"
 
-GITHUB_WEB_HASH="$(get_remote_hash web "${WEB_BRANCH}")"
+GITHUB_WEB_HASH="$(cat <&6)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_WEB_HASH" "${GITHUB_WEB_HASH}"
 
 # get FTL versions
@@ -134,16 +145,15 @@ addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_WEB_HASH" "${GITHUB_WEB_HASH}"
 FTL_VERSION="$(pihole-FTL version)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "FTL_VERSION" "${FTL_VERSION}"
 
-FTL_BRANCH="$(pihole-FTL branch)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "FTL_BRANCH" "${FTL_BRANCH}"
 
 FTL_HASH="$(pihole-FTL --hash)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "FTL_HASH" "${FTL_HASH}"
 
-GITHUB_FTL_VERSION="$(get_remote_version FTL "${FTL_BRANCH}")"
+GITHUB_FTL_VERSION="$(cat <&7)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_FTL_VERSION" "${GITHUB_FTL_VERSION}"
 
-GITHUB_FTL_HASH="$(get_remote_hash FTL "${FTL_BRANCH}")"
+GITHUB_FTL_HASH="$(cat <&8)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_FTL_HASH" "${GITHUB_FTL_HASH}"
 
 # get Docker versions
