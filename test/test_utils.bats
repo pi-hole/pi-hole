@@ -6,6 +6,18 @@ load 'libs/bats-assert/load'
 load 'libs/bats-file/load'
 load 'bats_helper.bash'
 
+setup_file() {
+    # Install the required dependencies (the pihole CLI needs jq)
+    run bash -c "
+        source /opt/pihole/basic-install.sh
+        package_manager_detect
+        update_package_cache
+        build_dependency_package
+        install_dependent_packages
+    "
+    assert_success
+}
+
 setup() {
     TEST_TEMP_DIR="$(temp_make)"
 }
@@ -89,6 +101,53 @@ teardown() {
     "
     rm -f /run/pihole-FTL.pid
     assert_file_not_exists /tmp/reloaddns-injection
+}
+
+# piholeEnable() is extracted and run against a stubbed API
+blocking_fn() {
+    local answer="${1}"
+    shift
+    printf '%s' "${answer}" > "${BATS_TEST_TMPDIR}/answer.json"
+    sed -n '/^piholeEnable() {$/,/^}$/p' /opt/pihole/pihole > "${BATS_TEST_TMPDIR}/enable-function.sh"
+    run bash -c "
+        TICK='[ok]'; CROSS='[x]'
+        LoginAPI() { :; }
+        LogoutAPI() { :; }
+        PostFTLData() { echo \"\$2\" > '${BATS_TEST_TMPDIR}/request.json'; cat '${BATS_TEST_TMPDIR}/answer.json'; }
+        source '${BATS_TEST_TMPDIR}/enable-function.sh'
+        piholeEnable \"\$@\"
+    " bash "$@"
+}
+
+@test "pihole disable sends the timer in seconds and reports it" {
+    blocking_fn '{"blocking":"disabled","timer":299.99998}' false 5m
+    assert_success
+    assert_output "  [ok] Pi-hole disabled for 300s"
+    assert_equal "$(cat "${BATS_TEST_TMPDIR}/request.json")" '{ "blocking": false, "timer": 300 }'
+
+    blocking_fn '{"blocking":"enabled","timer":null}' true ""
+    assert_success
+    assert_output "  [ok] Pi-hole enabled forever"
+    assert_equal "$(cat "${BATS_TEST_TMPDIR}/request.json")" '{ "blocking": true, "timer": null }'
+}
+
+@test "pihole disable rejects a negative timer" {
+    for timer in -5m -5s; do
+        blocking_fn '{"blocking":"disabled","timer":null}' false "${timer}"
+        assert_failure 1
+        assert_output --partial "Unknown format for blocking timer!"
+        assert_file_not_exists "${BATS_TEST_TMPDIR}/request.json"
+    done
+}
+
+@test "pihole disable fails when FTL rejects the request" {
+    blocking_fn '{"error":{"key":"body_error","message":"Invalid request: invalid timer","hint":null}}' false 5m
+    assert_failure 1
+    assert_output "  [x] Failed to change the blocking status: Invalid request: invalid timer"
+
+    blocking_fn '' false 5m
+    assert_failure 1
+    assert_output "  [x] Failed to change the blocking status: No response from FTL"
 }
 
 @test "setFTLConfigValue and getFTLConfigValue round-trip" {
