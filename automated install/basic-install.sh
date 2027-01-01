@@ -724,7 +724,8 @@ find_IPv4_information() {
     fi
 
     # Append the CIDR notation to the IP address, if valid_ip fails this should return 127.0.0.1/8
-    IPV4_ADDRESS=$(ip -oneline -family inet address show | grep "${IPv4bare}/" | awk '{print $4}' | awk 'END {print}')
+    # On point-to-point interfaces, the address is followed by its peer ("inet 10.8.0.6 peer 10.8.0.5/32")
+    IPV4_ADDRESS=$(ip -oneline -family inet address show | grep "inet ${IPv4bare}[/ ]" | awk '{print $4}' | awk 'END {print}')
 }
 
 confirm_ipv6_only() {
