@@ -72,7 +72,7 @@ EOF
 }
 
 teardown() {
-    rm -f /etc/pihole/versions
+    rm -f /etc/pihole/versions /pihole.docker.tag
     if [[ -f "${BATS_TEST_TMPDIR}/versions.orig" ]]; then
         mv "${BATS_TEST_TMPDIR}/versions.orig" /etc/pihole/versions
     fi
@@ -125,4 +125,14 @@ GITHUB_FTL_HASH"
     assert_file_contains /etc/pihole/versions "^GITHUB_WEB_HASH=null$"
     assert_file_contains /etc/pihole/versions "^GITHUB_CORE_HASH=01234567$"
     assert_file_contains /etc/pihole/versions "^GITHUB_FTL_HASH=01234567$"
+}
+
+@test "updatecheck.sh writes a beta Docker tag without a remote version" {
+    echo beta-v7 > /pihole.docker.tag
+
+    PATH="${BATS_TEST_TMPDIR}/shim:${PATH}" run /opt/pihole/updatecheck.sh
+    assert_success
+
+    assert_file_contains /etc/pihole/versions "^DOCKER_VERSION=beta-v7$"
+    assert_file_contains /etc/pihole/versions "^GITHUB_DOCKER_VERSION=null$"
 }
