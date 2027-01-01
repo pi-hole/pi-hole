@@ -186,7 +186,7 @@ log_write() {
     # list URLs. An encrypted upstream server (tls://name@address) is kept as it is
     echo -e "${@}" | sed -E \
         -e 's,://[^/ ]*:[^/ ]*@,://<removed>@,g' \
-        -e 's,(https?|s?ftps?)://[^/ ]*@([[:alpha:]]),\1://<removed>@\2,g' | tee -a /proc/$$/fd/3
+        -e 's,(https?|s?ftps?)://([^/ ]*@([[:alpha:]])|[^/ .@]*@),\1://<removed>@\3,g' | tee -a /proc/$$/fd/3
 }
 
 copy_to_debug_log() {

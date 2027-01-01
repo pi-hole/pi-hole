@@ -642,12 +642,12 @@ EOF
 @test "piholeDebug.sh does not log the credentials of list addresses" {
     debug_fn 'login=user:CANARY
         log_write "https://${login}@lists.example.com/a http://CANARY-token@lists.example.com/b"
-        log_write "https://user:p@CANARY@192.0.2.1/c"
+        log_write "https://user:p@CANARY@192.0.2.1/c https://CANARY@192.0.2.1/d"
         log_write "tls://dns.example.com@192.0.2.1 https://dns.example.com@[2001:db8::1]:443/dns-query"'
     assert_success
     refute_output --partial "CANARY"
     assert_line "https://<removed>@lists.example.com/a http://<removed>@lists.example.com/b"
-    assert_line "https://<removed>@192.0.2.1/c"
+    assert_line "https://<removed>@192.0.2.1/c https://<removed>@192.0.2.1/d"
     # The name an encrypted upstream server is verified with is no secret
     assert_line "tls://dns.example.com@192.0.2.1 https://dns.example.com@[2001:db8::1]:443/dns-query"
 }

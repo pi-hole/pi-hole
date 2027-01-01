@@ -387,7 +387,7 @@ try_restore_backup () {
   if [ -f "${filename}" ]; then
     echo -e "  ${INFO} Attempting to restore previous database from backup no. ${num}"
 
-    # Work on a copy, as the copying script modifies its source. If the backup
+    # Work on a copy, so the backup itself stays untouched. If the backup
     # was successfully copied, prepare a new gravity database from it
     restoreFile="$(mktemp -p "${GRAVITY_TMPDIR}" --suffix=".gravity")"
     if cp "${filename}" "${restoreFile}"; then
