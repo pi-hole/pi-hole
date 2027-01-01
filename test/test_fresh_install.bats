@@ -41,6 +41,15 @@ EOF
     printf '#!/bin/bash\nexit 0\n' > "${BATS_MOCK_BINDIR}/rc-service"
     chmod +x "${BATS_MOCK_BINDIR}/rc-service"
 
+    # The test containers do not run systemd as PID 1, so the installer uses the
+    # init script helpers. Accept those calls silently as well.
+    printf '#!/bin/bash\nexit 0\n' > "${BATS_MOCK_BINDIR}/service"
+    chmod +x "${BATS_MOCK_BINDIR}/service"
+    printf '#!/bin/bash\nexit 0\n' > "${BATS_MOCK_BINDIR}/update-rc.d"
+    chmod +x "${BATS_MOCK_BINDIR}/update-rc.d"
+    printf '#!/bin/bash\nexit 0\n' > "${BATS_MOCK_BINDIR}/rc-update"
+    chmod +x "${BATS_MOCK_BINDIR}/rc-update"
+
     command -v apt-get > /dev/null && apt-get install -qq man || true
     command -v dnf > /dev/null && dnf install -y man || true
     command -v yum > /dev/null && yum install -y man || true

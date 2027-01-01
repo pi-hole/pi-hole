@@ -125,7 +125,7 @@ removeFTL() {
         echo -e "${OVER}  ${TICK} Removed pihole-FTL"
 
         # Force systemd reload after service files are removed
-        if is_command "systemctl"; then
+        if is_pid1 systemd; then
             echo -ne "  ${INFO} Restarting systemd..."
             systemctl daemon-reload
             echo -e "${OVER}  ${TICK} Restarted systemd..."

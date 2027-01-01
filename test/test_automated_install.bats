@@ -152,3 +152,51 @@ root
 root
 root"
 }
+
+@test "service helpers use systemctl only when systemd is PID 1" {
+    local bindir="${BATS_TEST_TMPDIR}/bin"
+    local calllog="${BATS_TEST_TMPDIR}/calls"
+    mkdir -p "${bindir}"
+    printf '#!/bin/sh\necho systemd\n' > "${bindir}/ps"
+    printf '#!/bin/sh\necho "systemctl $*" >> "%s"\n' "${calllog}" > "${bindir}/systemctl"
+    printf '#!/bin/sh\necho "service $*" >> "%s"\n' "${calllog}" > "${bindir}/service"
+    chmod +x "${bindir}"/*
+
+    PATH="${bindir}:${PATH}" run bash -c "
+        source /opt/pihole/basic-install.sh
+        stop_service pihole-FTL >/dev/null
+        restart_service pihole-FTL >/dev/null
+        enable_service pihole-FTL >/dev/null
+        disable_service pihole-FTL >/dev/null
+        check_service_active pihole-FTL
+    "
+    assert_success
+
+    run cat "${calllog}"
+    assert_output "systemctl -q stop pihole-FTL
+systemctl -q restart pihole-FTL
+systemctl -q enable pihole-FTL
+systemctl -q disable --now pihole-FTL
+systemctl -q is-enabled pihole-FTL"
+}
+
+@test "service helpers fall back to service when systemctl exists but systemd is not PID 1" {
+    local bindir="${BATS_TEST_TMPDIR}/bin"
+    local calllog="${BATS_TEST_TMPDIR}/calls"
+    mkdir -p "${bindir}"
+    printf '#!/bin/sh\necho init\n' > "${bindir}/ps"
+    printf '#!/bin/sh\necho "systemctl $*" >> "%s"\n' "${calllog}" > "${bindir}/systemctl"
+    printf '#!/bin/sh\necho "service $*" >> "%s"\n' "${calllog}" > "${bindir}/service"
+    chmod +x "${bindir}"/*
+
+    PATH="${bindir}:${PATH}" run bash -c "
+        source /opt/pihole/basic-install.sh
+        stop_service pihole-FTL >/dev/null
+        restart_service pihole-FTL >/dev/null
+    "
+    assert_success
+
+    run cat "${calllog}"
+    assert_output "service pihole-FTL stop
+service pihole-FTL restart"
+}
