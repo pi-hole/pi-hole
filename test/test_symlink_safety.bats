@@ -12,6 +12,7 @@ load 'libs/bats-file/load'
 load 'bats_helper.bash'
 
 PRESTART="/etc/.pihole/advanced/Templates/pihole-FTL-prestart.sh"
+POSTSTOP="/etc/.pihole/advanced/Templates/pihole-FTL-poststop.sh"
 
 setup_file() {
     # Install required dependencies and create pihole user
@@ -223,6 +224,20 @@ trusted_dirs() {
     assert_output "700"
     run stat -c '%a' /etc/pihole/probe/file
     assert_output "600"
+}
+
+@test "poststop removes temporary custom.list files without following symlinks" {
+    printf 'secret' > "${BATS_TEST_TMPDIR}/secret"
+    printf 'stale' > /etc/pihole/custom.list.tmp.1234
+    ln -sf "${BATS_TEST_TMPDIR}/secret" /etc/pihole/custom.list.tmp.5678
+
+    run sh "${POSTSTOP}"
+    assert_success
+
+    assert_not_exists /etc/pihole/custom.list.tmp.1234
+    assert_not_exists /etc/pihole/custom.list.tmp.5678
+    run cat "${BATS_TEST_TMPDIR}/secret"
+    assert_output "secret"
 }
 
 # A root-owned file the pihole user can reach but not change or delete
