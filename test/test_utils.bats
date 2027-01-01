@@ -6,6 +6,18 @@ load 'libs/bats-assert/load'
 load 'libs/bats-file/load'
 load 'bats_helper.bash'
 
+setup_file() {
+    # Install the required dependencies (the pihole CLI needs jq)
+    run bash -c "
+        source /opt/pihole/basic-install.sh
+        package_manager_detect
+        update_package_cache
+        build_dependency_package
+        install_dependent_packages
+    "
+    assert_success
+}
+
 setup() {
     TEST_TEMP_DIR="$(temp_make)"
 }
