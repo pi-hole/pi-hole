@@ -1012,6 +1012,68 @@ setup_cached_list() {
     assert_output "keep.example.com"
 }
 
+@test "Gravity uses a cached list that is not writable, and replaces it" {
+    setup_cached_list
+    echo "0  ${CACHED_LIST}" > "${CACHED_LIST}.sha1"
+    chown root:root "${CACHED_LIST}" "${CACHED_LIST}.etag" "${CACHED_LIST}.sha1"
+    chmod 644 "${CACHED_LIST}" "${CACHED_LIST}.etag" "${CACHED_LIST}.sha1"
+    for result in 'echo "304;"' 'echo "404;Not found"; return 22'; do
+        run gravity_with_download "${result}"
+        assert_success
+        run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+        assert_output "old.example.com"
+    done
+
+    run gravity_with_download 'echo new.example.com > "${OUTPUT}"; echo "200;"'
+    assert_success
+    refute_output --partial "Permission denied"
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "new.example.com"
+    run stat -c %U "${CACHED_LIST}" "${CACHED_LIST}.sha1"
+    assert_output "pihole
+pihole"
+
+    # An ETag that cannot be read is not sent
+    echo '"old"' > "${CACHED_LIST}.etag"
+    chown root:root "${CACHED_LIST}.etag"
+    chmod 600 "${CACHED_LIST}.etag"
+    run gravity_with_download 'echo "args:${ARGS}" >&2; echo "404;Not found"; return 22'
+    assert_success
+    assert_line --partial "args:"
+    refute_line --regexp "args:.* (-z|--etag-compare) "
+}
+
+@test "Gravity downloads a list again if the cached one is not readable" {
+    setup_cached_list
+    chown root:root "${CACHED_LIST}"
+    chmod 600 "${CACHED_LIST}"
+    run gravity_with_download 'echo "args:${ARGS}" >&2; echo new.example.com > "${OUTPUT}"; echo "200;"'
+    assert_success
+    assert_line --partial "${INFO} Unable to read ${CACHED_LIST}, downloading the list again"
+    assert_line --partial "args:"
+    refute_line --regexp "args:.* (-z|--etag-compare) "
+    run pihole-FTL sqlite3 /etc/pihole/gravity.db "SELECT domain FROM gravity;"
+    assert_output "new.example.com"
+
+    # Only this list is missing if the download fails
+    chown root:root "${CACHED_LIST}"
+    chmod 600 "${CACHED_LIST}"
+    run gravity_with_download 'echo "404;Not found"; return 22'
+    assert_success
+    assert_line --partial "no cached list available"
+
+    # The same if the file cannot be removed
+    echo old.example.com > "${CACHED_LIST}"
+    chmod 600 "${CACHED_LIST}"
+    chown root:pihole /etc/pihole/listsCache
+    chmod 1775 /etc/pihole/listsCache
+    run gravity_with_download 'echo "304;"'
+    chown pihole:pihole /etc/pihole/listsCache
+    chmod 755 /etc/pihole/listsCache
+    assert_success
+    assert_line --partial "no cached list available"
+}
+
 @test "Gravity uses the port of the list address for a blocked list domain" {
     local url login="user:123"
     for url in "http://cache.example.com:8080/list 8080" "https://${login}@cache.example.com/list:1 443" "http://cache.example.com?a=:2 80"; do

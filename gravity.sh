@@ -598,10 +598,14 @@ gravity_DownloadBlocklists() {
       echo -e "  ${CROSS} Unable to write to ${directory}, it must be writable for the user pihole"
       gravity_Cleanup "error"
     fi
-    # Then, check if the file is writable (if it exists)
-    if [ -e "${saveLocation}" ] && [ ! -w "${saveLocation}" ]; then
-      echo -e "  ${CROSS} Unable to write to ${saveLocation}, it must be writable for the user pihole"
-      gravity_Cleanup "error"
+    # Then, remove files that cannot be used. The cached list only has to be
+    # readable, as a new one replaces the file instead of writing to it
+    if [ -e "${saveLocation}" ] && [ ! -r "${saveLocation}" ]; then
+      echo -e "  ${INFO} Unable to read ${saveLocation}, downloading the list again"
+      rm -f "${saveLocation}"
+    fi
+    if [ ! -w "${saveLocation}.sha1" ]; then
+      rm -f "${saveLocation}.sha1"
     fi
 
     echo -e "  ${INFO} Target: ${url}"
@@ -688,7 +692,7 @@ gravity_DownloadBlocklistFromUrl() {
       modifiedOptions+=("--etag-save" "${etagTmpFile}")
 
       # "Not modified" is only useful if we still have the list
-      if [[ -s "${saveLocation}" && -s "${saveLocation}.etag" ]]; then
+      if [[ -s "${saveLocation}" && -s "${saveLocation}.etag" && -r "${saveLocation}.etag" ]]; then
         # This option makes a conditional HTTP request for the specific ETag read
         # from the given file by sending a custom If-None-Match header using the
         # stored ETag. This way, the server will only send the file if it has
@@ -948,7 +952,7 @@ gravity_DownloadBlocklistFromUrl() {
   local done="false"
   # Determine if the blocklist was downloaded and saved correctly
   if [[ "${success}" == true ]]; then
-    if [[ "${httpCode}" == "304" && -s "${saveLocation}" ]]; then
+    if [[ "${httpCode}" == "304" && -s "${saveLocation}" && -r "${saveLocation}" ]]; then
       # Set list status to "unchanged/cached"
       database_adlist_status "${adlistID}" "2"
       # Add domains to database table file
@@ -959,11 +963,12 @@ gravity_DownloadBlocklistFromUrl() {
       # Fall back to previously cached list if $listCurlBuffer is empty
       echo -e "  ${INFO} Received empty file"
     # Move the downloaded list to the final location. The cached list is only
-    # replaced once the new one is complete, e.g., when the disk is full
-    elif mv "${listCurlBuffer}" "${saveLocation}.new" && mv "${saveLocation}.new" "${saveLocation}"; then
+    # replaced once the new one is complete, e.g., when the disk is full.
+    # Without -f, mv would ask on a terminal if the cached list is not writable
+    elif mv "${listCurlBuffer}" "${saveLocation}.new" && mv -f "${saveLocation}.new" "${saveLocation}"; then
       # The ETag belongs to this list
       if [[ -f "${etagTmpFile}" ]]; then
-        mv "${etagTmpFile}" "${saveLocation}.etag"
+        mv -f "${etagTmpFile}" "${saveLocation}.etag"
       else
         rm -f "${saveLocation}.etag"
       fi
