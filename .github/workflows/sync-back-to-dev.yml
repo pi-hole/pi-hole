@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - master
+      - 'release/**'
+      # v6 and older are finished lines, never offer them to development
+      - '!release/v[1-6].**'
 
 # The section is needed to drop the default write-all permissions for all jobs
 # that are granted on `push` event. By specifying any permission explicitly
@@ -41,6 +44,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Opening pull request
-        run: gh pr create -B development -H master --title 'Sync master back into development' --body 'Created by Github action' --label 'internal'
+        # gh exits non-zero when a sync PR is already open or there is nothing
+        # to sync. Both are normal, any other error still fails the job.
+        run: |
+          body="Created by Github action. Merge with a merge commit. If there are conflicts, do not use 'Resolve conflicts' or 'Update branch', both merge development into ${HEAD_BRANCH}. Instead, merge development into a new branch made from ${HEAD_BRANCH} and open a pull request from that."
+          output=$(gh pr create -B development -H "${HEAD_BRANCH}" --title "Sync ${HEAD_BRANCH} back into development" --body "${body}" --label 'internal' 2>&1) && status=0 || status=$?
+          echo "${output}"
+          [[ ${status} -eq 0 ]] || grep -qE 'already exists|No commits between' <<< "${output}" || exit "${status}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_BRANCH: ${{ github.ref_name }}
