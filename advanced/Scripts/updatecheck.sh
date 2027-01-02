@@ -56,6 +56,14 @@ function get_remote_version() {
     fi
 }
 
+function get_remote_version_with_retry() {
+    local version="${3}"
+    if [[ -z "${version}" || "${version}" == "null" ]]; then
+        version="$(get_remote_version "${1}" "${2}")"
+    fi
+    printf '%s\n' "${version}"
+}
+
 function get_remote_hash() {
     git ls-remote "https://github.com/pi-hole/${1}" --tags "${2}" | awk '{print substr($0, 1,8);}' || echo "null"
 }
@@ -108,6 +116,20 @@ exec 6< <(get_remote_hash web "${WEB_BRANCH}")
 exec 7< <(get_remote_version FTL "${FTL_BRANCH}")
 exec 8< <(get_remote_hash FTL "${FTL_BRANCH}")
 
+# Wait for all concurrent lookups to finish before using their results. Some
+# devices abort concurrent GitHub API requests (curl 55/18); retry a failed
+# version lookup sequentially, once nothing else is running, instead of
+# writing "null" to the versions file.
+GITHUB_CORE_VERSION="$(cat <&3)"
+GITHUB_CORE_HASH="$(cat <&4)"
+GITHUB_WEB_VERSION="$(cat <&5)"
+GITHUB_WEB_HASH="$(cat <&6)"
+GITHUB_FTL_VERSION="$(cat <&7)"
+GITHUB_FTL_HASH="$(cat <&8)"
+GITHUB_CORE_VERSION="$(get_remote_version_with_retry pi-hole "${CORE_BRANCH}" "${GITHUB_CORE_VERSION}")"
+GITHUB_WEB_VERSION="$(get_remote_version_with_retry web "${WEB_BRANCH}" "${GITHUB_WEB_VERSION}")"
+GITHUB_FTL_VERSION="$(get_remote_version_with_retry FTL "${FTL_BRANCH}" "${GITHUB_FTL_VERSION}")"
+
 # get Core versions
 
 CORE_VERSION="$(get_local_version /etc/.pihole)"
@@ -118,10 +140,8 @@ addOrEditKeyValPair "${VERSION_FILE_TMP}" "CORE_BRANCH" "${CORE_BRANCH}"
 CORE_HASH="$(get_local_hash /etc/.pihole)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "CORE_HASH" "${CORE_HASH}"
 
-GITHUB_CORE_VERSION="$(cat <&3)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_CORE_VERSION" "${GITHUB_CORE_VERSION}"
 
-GITHUB_CORE_HASH="$(cat <&4)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_CORE_HASH" "${GITHUB_CORE_HASH}"
 
 # get Web versions
@@ -134,10 +154,8 @@ addOrEditKeyValPair "${VERSION_FILE_TMP}" "WEB_BRANCH" "${WEB_BRANCH}"
 WEB_HASH="$(get_local_hash "${ADMIN_INTERFACE_DIR}")"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "WEB_HASH" "${WEB_HASH}"
 
-GITHUB_WEB_VERSION="$(cat <&5)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_WEB_VERSION" "${GITHUB_WEB_VERSION}"
 
-GITHUB_WEB_HASH="$(cat <&6)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_WEB_HASH" "${GITHUB_WEB_HASH}"
 
 # get FTL versions
@@ -150,10 +168,8 @@ addOrEditKeyValPair "${VERSION_FILE_TMP}" "FTL_BRANCH" "${FTL_BRANCH}"
 FTL_HASH="$(pihole-FTL --hash)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "FTL_HASH" "${FTL_HASH}"
 
-GITHUB_FTL_VERSION="$(cat <&7)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_FTL_VERSION" "${GITHUB_FTL_VERSION}"
 
-GITHUB_FTL_HASH="$(cat <&8)"
 addOrEditKeyValPair "${VERSION_FILE_TMP}" "GITHUB_FTL_HASH" "${GITHUB_FTL_HASH}"
 
 # get Docker versions
