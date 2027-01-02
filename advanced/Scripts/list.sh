@@ -10,25 +10,9 @@
 # Please see LICENSE file for your rights under this license.
 
 PI_HOLE_SCRIPT_DIR="/opt/pihole"
-utilsfile="${PI_HOLE_SCRIPT_DIR}/utils.sh"
-# shellcheck source="./advanced/Scripts/utils.sh"
-source "${utilsfile}"
-
 apifile="${PI_HOLE_SCRIPT_DIR}/api.sh"
 # shellcheck source="./advanced/Scripts/api.sh"
 source "${apifile}"
-
-# Determine database location
-DBFILE=$(getFTLConfigValue "files.database")
-if [ -z "${DBFILE}" ]; then
-    DBFILE="/etc/pihole/pihole-FTL.db"
-fi
-
-# Determine gravity database location
-GRAVITYDB=$(getFTLConfigValue "files.gravity")
-if [ -z "${GRAVITYDB}" ]; then
-    GRAVITYDB="/etc/pihole/gravity.db"
-fi
 
 addmode=true
 verbose=true
@@ -92,33 +76,37 @@ AddDomain() {
     # Send the request
     data=$(PostFTLData "domains/${typeId}/${kindId}" "${json}")
 
-    # Display domain(s) added
-    # (they are listed in .processed.success, use jq)
-    num=$(echo "${data}" | jq '.processed.success | length')
-    if [[ "${num}" -gt 0 ]] && [[ "${verbose}" == true ]]; then
-        echo -e "  ${TICK} Added ${num} domain(s):"
-        local item
-        while IFS= read -r item; do
-            echo -e "    - ${COL_BLUE}${item}${COL_NC}"
-        done < <(jq --raw-output '.processed.success[].item' <<< "${data}")
-    fi
-    # Display failed domain(s)
-    # (they are listed in .processed.errors, use jq)
-    num=$(echo "${data}" | jq '.processed.errors | length')
-    if [[ "${num}" -gt 0 ]] && [[ "${verbose}" == true ]]; then
-        echo -e "  ${CROSS} Failed to add ${num} domain(s):"
-        for i in $(seq 0 $((num-1))); do
-            echo -e "    - ${COL_BLUE}$(echo "${data}" | jq --raw-output ".processed.errors[${i}].item")${COL_NC}"
-            error=$(echo "${data}" | jq --raw-output ".processed.errors[${i}].error")
-            if [[ "${error}" == "UNIQUE constraint failed: domainlist.domain, domainlist.type" ]]; then
-                error="Domain already in the specified list"
-            fi
-            echo -e "      ${error}"
-        done
+    LogoutAPI
+
+    # If all items failed, FTL returns a single error instead of per-item results.
+    if ! num=$(jq --exit-status '.processed.success | length' <<< "${data}") || [[ "${num}" -eq 0 ]]; then
+        local error
+        # Adding a domain again is not a failure
+        if jq --exit-status '(.error.hint // .processed.errors[0].error) == "The item is already present"' <<< "${data}" > /dev/null; then
+            [[ "${verbose}" == false ]] || echo -e "  ${TICK} Domain(s) already on the ${kindId} ${typeId}list"
+            return 0
+        fi
+        # The reason can be in the message, with only the rejected domain as hint
+        error=$(jq --raw-output '[.error.message, .error.hint // .processed.errors[0].error] | map(select(.)) | join(": ")' <<< "${data}")
+        printf '  %s Failed to add domain(s): %s\n' "${CROSS}" "${error:-No response from FTL}" >&2
+        return 1
     fi
 
-    # Log out
-    LogoutAPI
+    if [[ "${verbose}" == true ]]; then
+        # Format the batch in one pass, including errors for individual items.
+        jq --raw-output --arg tick "${TICK}" --arg cross "${CROSS}" \
+            --arg blue "${COL_BLUE}" --arg nc "${COL_NC}" '
+            def item: "    - \($blue)\(.item)\($nc)";
+            def message:
+                if .error == "UNIQUE constraint failed: domainlist.domain, domainlist.type"
+                then "Domain already in the specified list" else .error end;
+            .processed |
+            "  \($tick) Added \(.success | length) domain(s):",
+            (.success[] | item),
+            (.errors | select(length > 0) |
+                "  \($cross) Failed to add \(length) domain(s):",
+                (.[] | item, "      \(message)"))' <<< "${data}"
+    fi
 }
 
 RemoveDomain() {
@@ -150,10 +138,16 @@ RemoveDomain() {
     if [[ ${error} != "null" && ${error} != "" ]]; then
         echo -e "  ${CROSS} Failed to remove domain(s):"
         echo -e "      $(jq <<< "${data}" '.error')"
+        LogoutAPI
+        return 1
     elif [[ "${verbose}" == true && "${status}" == "204" ]]; then
         echo -e "  ${TICK} Domain(s) removed from the ${kindId} ${typeId}list"
     elif [[ "${verbose}" == true && "${status}" == "404" ]]; then
         echo -e "  ${TICK} Requested domain(s) not found on ${kindId} ${typeId}list"
+    elif [[ "${status}" != "204" && "${status}" != "404" ]]; then
+        echo -e "  ${CROSS} Failed to remove domain(s): No response from FTL" >&2
+        LogoutAPI
+        return 1
     fi
 
     # Log out
