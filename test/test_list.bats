@@ -103,7 +103,26 @@ JSON
     echo '{"error":{"message":"Could not add to gravity database","hint":"database is locked"}}' > "${BATS_TEST_TMPDIR}/answer.json"
     list_fn AddDomain
     assert_failure 1
-    assert_output --partial "Failed to add domain(s): database is locked"
+    assert_output "  [x] Failed to add domain(s): Could not add to gravity database: database is locked"
+}
+
+@test "list.sh prints the reason and the domain if a domain is invalid" {
+    echo '{"error":{"key":"bad_request","message":"Invalid domain","hint":"under_score..test"}}' > "${BATS_TEST_TMPDIR}/answer.json"
+    list_fn AddDomain
+    assert_failure 1
+    assert_output "  [x] Failed to add domain(s): Invalid domain: under_score..test"
+}
+
+@test "list.sh fails if FTL does not respond" {
+    : > "${BATS_TEST_TMPDIR}/answer.json"
+    list_fn AddDomain
+    assert_failure 1
+    assert_output "  [x] Failed to add domain(s): No response from FTL"
+
+    printf 000 > "${BATS_TEST_TMPDIR}/answer.json"
+    list_fn RemoveDomain
+    assert_failure 1
+    assert_output "  [x] Failed to remove domain(s): No response from FTL"
 }
 
 @test "list.sh accepts a domain that is already on the list" {

@@ -75,12 +75,13 @@ AddDomain() {
     # If all items failed, FTL returns a single error instead of per-item results.
     if ! num=$(jq --exit-status '.processed.success | length' <<< "${data}") || [[ "${num}" -eq 0 ]]; then
         local error
-        error=$(jq --raw-output '.error.hint // .error.message // .processed.errors[0].error // empty' <<< "${data}")
         # Adding a domain again is not a failure
-        if [[ "${error}" == "The item is already present" ]]; then
+        if jq --exit-status '(.error.hint // .processed.errors[0].error) == "The item is already present"' <<< "${data}" > /dev/null; then
             [[ "${verbose}" == false ]] || echo -e "  ${TICK} Domain(s) already on the ${kindId} ${typeId}list"
             return 0
         fi
+        # The reason can be in the message, with only the rejected domain as hint
+        error=$(jq --raw-output '[.error.message, .error.hint // .processed.errors[0].error] | map(select(.)) | join(": ")' <<< "${data}")
         printf '  %s Failed to add domain(s): %s\n' "${CROSS}" "${error:-No response from FTL}" >&2
         return 1
     fi
@@ -137,6 +138,10 @@ RemoveDomain() {
         echo -e "  ${TICK} Domain(s) removed from the ${kindId} ${typeId}list"
     elif [[ "${verbose}" == true && "${status}" == "404" ]]; then
         echo -e "  ${TICK} Requested domain(s) not found on ${kindId} ${typeId}list"
+    elif [[ "${status}" != "204" && "${status}" != "404" ]]; then
+        echo -e "  ${CROSS} Failed to remove domain(s): No response from FTL" >&2
+        LogoutAPI
+        return 1
     fi
 
     # Log out
